@@ -125,8 +125,8 @@ export class AuthController {
    * Helper pour définir les cookies d'authentification
    */
   private setAuthCookies(res: Response, accessToken: string, refreshToken: string): void {
-    const accessTokenExpirationMs = this.configService.jwtAccesTokenExpirationMs;
-    const refreshTokenExpirationMs = this.configService.jwtRefrehTokenExpirationMs;
+    const accessTokenExpirationMs = this.configService.jwtAccessTokenExpirationMs;
+    const refreshTokenExpirationMs = this.configService.jwtRefreshTokenExpirationMs;
 
     res.cookie('access_token', accessToken, this.getCookieConfig(Number(accessTokenExpirationMs)));
     res.cookie(

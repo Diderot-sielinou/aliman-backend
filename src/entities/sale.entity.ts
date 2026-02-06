@@ -57,20 +57,27 @@ export class Sale {
   @Column({ name: 'cash_register_session_id', nullable: true })
   cashRegisterSessionId: number | null;
 
+  @Column({
+    type: 'enum',
+    enum: ['unpaid', 'partially_paid', 'paid', 'overpaid'],
+    default: 'unpaid'
+  })
+  paymentStatus: string;
+
   @OneToMany(() => SaleItem, (item) => item.sale, { cascade: true })
   saleItems: SaleItem[];
 
   @OneToMany(() => CustomerReturn, (ret) => ret.sale)
   returns: CustomerReturn[];
 
-  @Column({ type: 'varchar', length: 50, unique: true })
   @Index()
+  @Column({ type: 'varchar', length: 50, unique: true })
   saleNumber: string; // Numéro de vente unique (ex: auto-généré S-20240717-0001
 
   @OneToMany(() => Receipt, (receipt) => receipt.sale, { cascade: true }) // cascade pour créer le reçu avec la vente
   receipts: Receipt[]; // Une vente peut avoir plusieurs reçus (original, duplicata, etc.)
 
-  @OneToMany(() => Payment, (payment) => payment.sale, { cascade: true, eager: true })
+  @OneToMany(() => Payment, (payment) => payment.sale, { cascade: true})
   payments: Payment[];
 
   @Column('decimal', { precision: 10, scale: 2 })

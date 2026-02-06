@@ -1,7 +1,8 @@
 import { Module, Global } from '@nestjs/common';
 import { APP_GUARD } from '@nestjs/core';
 import { ThrottlerModule, ThrottlerGuard } from '@nestjs/throttler';
-import { ConfigModule, ConfigService } from '@nestjs/config';
+import { AppConfigModule } from '../../config/config.module';
+import { AppConfigService } from '../../config/config.service';
 
 /**
  * Security configuration for the application
@@ -15,31 +16,31 @@ import { ConfigModule, ConfigService } from '@nestjs/config';
   imports: [
     // Rate Limiting Configuration
     ThrottlerModule.forRootAsync({
-      imports: [ConfigModule],
-      inject: [ConfigService],
-      useFactory: (config: ConfigService) => ({
+      imports: [AppConfigModule],
+      inject: [AppConfigService],
+      useFactory: (config: AppConfigService) => ({
         throttlers: [
           {
             name: 'short',
             ttl: 1000, // 1 second
-            limit: 10, // 10 requests per second
+            limit: config.throttleShortLimit,
           },
           {
-            name: 'medium',
-            ttl: 10000, // 10 seconds
-            limit: 50, // 50 requests per 10 seconds
+            name: 'auth',
+            ttl: 60000, // 1 minute
+            limit: config.throttleAuthLimit,
           },
           {
             name: 'long',
             ttl: 60000, // 1 minute
-            limit: 200, // 200 requests per minute
+            limit: config.throttleLimit,
           },
         ],
+        skipIf: () => config.skipThrottle,
       }),
     }),
   ],
   providers: [
-    // Apply rate limiting globally
     {
       provide: APP_GUARD,
       useClass: ThrottlerGuard,
@@ -50,55 +51,39 @@ export class SecurityModule {}
 
 /**
  * Helmet configuration for security headers
- * To be used in main.ts
  */
 export const helmetConfig = {
-  // Content Security Policy
   contentSecurityPolicy: {
     directives: {
       defaultSrc: ["'self'"],
       styleSrc: ["'self'", "'unsafe-inline'"],
-      imgSrc: ["'self'", 'data:', 'https:'],
+      imgSrc: ["'self'", 'data:', 'https:', 'https://res.cloudinary.com'],
       scriptSrc: ["'self'"],
       objectSrc: ["'none'"],
       upgradeInsecureRequests: [],
     },
   },
-  // Cross-Origin Embedder Policy
   crossOriginEmbedderPolicy: false,
-  // Cross-Origin Opener Policy
-  crossOriginOpenerPolicy: { policy: 'same-origin' },
-  // Cross-Origin Resource Policy
-  crossOriginResourcePolicy: { policy: 'same-site' },
-  // DNS Prefetch Control
+  crossOriginOpenerPolicy: { policy: 'same-origin' as const }, // ✅ Fix: Type assertion
+  crossOriginResourcePolicy: { policy: 'same-site' as const }, // ✅ Fix: Type assertion
   dnsPrefetchControl: { allow: false },
-  // Frameguard (clickjacking protection)
-  frameguard: { action: 'deny' },
-  // Hide X-Powered-By
+  frameguard: { action: 'deny' as const }, // ✅ Fix: Type assertion
   hidePoweredBy: true,
-  // HTTP Strict Transport Security
   hsts: {
-    maxAge: 31536000, // 1 year
+    maxAge: 31536000,
     includeSubDomains: true,
     preload: true,
   },
-  // IE No Open
   ieNoOpen: true,
-  // No Sniff
   noSniff: true,
-  // Origin Agent Cluster
   originAgentCluster: true,
-  // Permitted Cross-Domain Policies
-  permittedCrossDomainPolicies: { permittedPolicies: 'none' },
-  // Referrer Policy
-  referrerPolicy: { policy: 'strict-origin-when-cross-origin' },
-  // X-XSS Protection (deprecated but still useful for older browsers)
+  permittedCrossDomainPolicies: { permittedPolicies: 'none' as const }, // ✅ Fix
+  referrerPolicy: { policy: 'strict-origin-when-cross-origin' as const }, // ✅ Fix
   xssFilter: true,
 };
 
 /**
  * CORS configuration
- * To be used in main.ts
  */
 export const corsConfig = {
   origin: (origin: string | undefined, callback: (err: Error | null, allow?: boolean) => void) => {
@@ -107,19 +92,17 @@ export const corsConfig = {
       'http://localhost:3001',
       'https://alimana.cc',
       'https://www.alimana.cc',
-      'https://*.vercel.app',
+      'https://alimana-gules.vercel.app',
+      /\.vercel\.app$/,
     ];
 
-    // Allow requests with no origin (mobile apps, Postman, etc.)
     if (!origin) {
       return callback(null, true);
     }
 
-    // Check if origin matches any allowed pattern
     const isAllowed = allowedOrigins.some((allowed) => {
-      if (allowed.includes('*')) {
-        const regex = new RegExp('^' + allowed.replace('*', '.*') + '$');
-        return regex.test(origin);
+      if (allowed instanceof RegExp) {
+        return allowed.test(origin);
       }
       return allowed === origin;
     });
@@ -142,5 +125,5 @@ export const corsConfig = {
     'X-Request-Id',
   ],
   exposedHeaders: ['X-Total-Count', 'X-Request-Id'],
-  maxAge: 86400, // 24 hours
+  maxAge: 86400,
 };

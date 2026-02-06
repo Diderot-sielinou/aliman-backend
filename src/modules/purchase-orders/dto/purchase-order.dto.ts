@@ -13,7 +13,7 @@ import {
   IsDateString,
   ArrayMinSize,
 } from 'class-validator';
-import { PurchaseOrderType } from '../../entities/purchase-order.entity';
+import { PurchaseOrderType } from 'src/entities';
 
 // ═══════════════════════════════════════════════════════════════
 // PURCHASE ORDER ITEM DTOs

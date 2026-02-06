@@ -24,6 +24,7 @@ import { RequestContextService } from 'src/common/context/request-context/reques
 import { MyLoggerService } from 'src/my-logger/my-logger.service';
 import { UpdateUserDto } from './dto/update-user.dto';
 import { ChangePasswordDto } from './dto/change-password.dto';
+import { parseExpiration } from 'src/common/utils/util';
 
 @Injectable()
 export class AuthService {
@@ -205,7 +206,7 @@ export class AuthService {
     );
 
     const accessToken = this.jwtService.sign(payload, {
-      expiresIn: this.configService.jwtAccessTokenExpiration,
+      expiresIn: parseExpiration(this.configService.jwtAccessTokenExpiration),
     });
 
     const refreshTokenValue = uuidv4(); // Token brut à retourner au client
@@ -214,7 +215,7 @@ export class AuthService {
     const refreshExpiresIn = new Date();
     refreshExpiresIn.setDate(
       refreshExpiresIn.getDate() +
-        parseInt(this.configService.jwtRefrehTokenExpiration?.replace('d', '') || '7', 10),
+        parseInt(this.configService.jwtRefreshTokenExpiration?.replace('d', '') || '7', 10),
     );
 
     const newRefreshToken = this.userRefreshTokensRepository.create({

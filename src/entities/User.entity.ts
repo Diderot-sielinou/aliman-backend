@@ -34,6 +34,15 @@ export class User {
   @Column({ nullable: true })
   phone: string;
 
+  @Column({ default: false })
+  isEmailVerified: boolean;
+
+  @Column({ type: 'timestamp', nullable: true })
+  lastLoginAt: Date;
+
+  @Column({ default: 0 })
+  tokenVersion: number;
+
   @Column({ type: 'varchar', nullable: true })
   avatarUrl?: string;
 

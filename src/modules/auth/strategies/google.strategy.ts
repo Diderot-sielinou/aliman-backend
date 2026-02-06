@@ -12,9 +12,9 @@ export class GoogleStrategy extends PassportStrategy(Strategy, 'google') {
     private readonly configService: AppConfigService,
     private readonly authService: AuthService,
   ) {
-    const clientID = configService.googleClientID;
-    const clientSecret = configService.googleSecretID;
-    const callbackURL = configService.callBackUrl;
+    const clientID = configService.googleClientId;
+    const clientSecret = configService.googleClientSecret;
+    const callbackURL = configService.googleCallbackUrl;
 
     if (!clientID || !clientSecret || !callbackURL) {
       // Utilisation de throwHttpError pour une erreur cohérente

@@ -13,7 +13,6 @@ import {
 import { Store } from './store.entity';
 import { Category } from './category.entity';
 import { StoreUser } from './store-user.entity';
-import { InventoryMovementItem } from './inventory-movement-item.entity';
 import { SaleItem } from './sale-item.entity';
 import { DamagedOrExpiredItem } from './damaged-or-expired-item.entity';
 import { CustomerReturnItem } from './customer-return-item.entity';
@@ -99,8 +98,6 @@ export class Product {
   updatedAt: Date;
 
   // Relations métiers
-  @OneToMany(() => InventoryMovementItem, (item) => item.product)
-  inventoryMovementItems: InventoryMovementItem[];
 
   @OneToMany(() => PurchaseOrderItem, (item) => item.product)
   supplierOrderItems: PurchaseOrderItem[];

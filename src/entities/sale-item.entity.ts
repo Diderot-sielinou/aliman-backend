@@ -15,7 +15,7 @@ export class SaleItem {
   @Column()
   saleId: number;
 
-  @ManyToOne(() => Product, (product) => product.saleItems, { onDelete: 'RESTRICT', eager: true })
+  @ManyToOne(() => Product, (product) => product.saleItems, { onDelete: 'RESTRICT' })
   @JoinColumn()
   product: Product;
 
@@ -25,6 +25,9 @@ export class SaleItem {
 
   @Column({ type: 'int' })
   quantity: number;
+
+  @Column({ type: 'decimal', precision: 10, scale: 2, default: 0 })
+  purchasePrice: number;
 
   @Column({ type: 'varchar', length: 255 })
   productName: string; // nom du produit au moment de la vente
@@ -40,4 +43,8 @@ export class SaleItem {
 
   @Column({ type: 'decimal', precision: 10, scale: 2 })
   totalPrice: number;
+
+  get profit(): number {
+    return (this.unitPrice - this.purchasePrice) * this.quantity;
+  }
 }

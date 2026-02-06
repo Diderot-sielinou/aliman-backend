@@ -24,8 +24,12 @@ export class Invitation {
   id: number;
 
   @Index()
-  @Column()
+  @Column({ nullable: true })
   email: string;
+
+  @Index()
+  @Column({ nullable: true })
+  phone: string;
 
   @Column({ unique: true })
   token: string;

@@ -3,10 +3,10 @@ import { AppController } from './app.controller';
 import { AppService } from './app.service';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { AppConfigModule } from './config/config.module';
-import { AppConfigService } from './config/config.service';
+// import { AppConfigService } from './config/config.service';
 import { MyLoggerModule } from './my-logger/my-logger.module';
 import { AuthModule } from './modules/auth/auth.module';
-import { SnakeNamingStrategy } from 'typeorm-naming-strategies';
+// import { SnakeNamingStrategy } from 'typeorm-naming-strategies';
 import { RolesModule } from './modules/roles/roles.module';
 import { PermissionsModule } from './modules/permissions/permissions.module';
 
@@ -35,9 +35,11 @@ import { ReportsModule } from './modules/reports/reports.module';
 import { PaymentAnalyticsModule } from './modules/payment-analytics/payment-analytics.module';
 import { CloudinaryModule } from './common/cloudinary/cloudinary.module';
 
+import { dataSourceOptions } from './database/data-source';
+
 // New Feature Modules
-import { SupplierModule } from './modules/supplier/supplier.module';
-import { PurchaseOrderModule } from './modules/purchase-orders/purchase-order.module';
+// import { SupplierModule } from './modules/supplier/supplier.module';
+// import { PurchaseOrderModule } from './modules/purchase-orders/purchase-order.module';
 
 @Module({
   imports: [
@@ -66,28 +68,9 @@ import { PurchaseOrderModule } from './modules/purchase-orders/purchase-order.mo
     // ═══════════════════════════════════════════════════════════════
     // DATABASE
     // ═══════════════════════════════════════════════════════════════
-    TypeOrmModule.forRootAsync({
-      imports: [AppConfigModule],
-      inject: [AppConfigService],
-      useFactory: (configService: AppConfigService) => ({
-        type: 'postgres',
-        host: configService.dbHost,
-        port: configService.dbPort,
-        username: configService.dbUsername,
-        password: configService.dbPassword,
-        database: configService.dbName,
-        autoLoadEntities: true,
-        synchronize: false,
-        namingStrategy: new SnakeNamingStrategy(),
-        entities: [__dirname + '/entities/**/*.entity{.ts,.js}'],
-        logging: configService.typeormLogging,
-        // Connection pool settings for production
-        extra: {
-          max: 20,
-          connectionTimeoutMillis: 5000,
-          idleTimeoutMillis: 30000,
-        },
-      }),
+   TypeOrmModule.forRoot({
+      ...dataSourceOptions,
+      autoLoadEntities: true,
     }),
     
     // ═══════════════════════════════════════════════════════════════
@@ -126,8 +109,8 @@ import { PurchaseOrderModule } from './modules/purchase-orders/purchase-order.mo
     // ═══════════════════════════════════════════════════════════════
     // SUPPLIERS & PURCHASE ORDERS (NEW)
     // ═══════════════════════════════════════════════════════════════
-    SupplierModule,
-    PurchaseOrderModule,
+    // SupplierModule,
+    // PurchaseOrderModule,
     
     // ═══════════════════════════════════════════════════════════════
     // ANALYTICS & REPORTS

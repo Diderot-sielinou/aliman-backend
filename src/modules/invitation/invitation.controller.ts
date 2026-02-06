@@ -71,8 +71,8 @@ export class InvitationController {
       acceptInvitationDto,
     );
 
-    const accessTokenExpirationMs = this.configService.jwtAccesTokenExpirationMs;
-    const refreshTokenExpirationMs = this.configService.jwtRefrehTokenExpirationMs;
+    const accessTokenExpirationMs = this.configService.jwtRefreshTokenExpiration;
+    const refreshTokenExpirationMs = this.configService.jwtRefreshTokenExpirationMs;
 
     // Définir les cookies pour les nouveaux tokens
     res.cookie('access_token', accessToken, {
@@ -84,7 +84,7 @@ export class InvitationController {
     res.cookie('refresh_token', refreshToken, {
       httpOnly: true,
       secure: process.env.NODE_ENV === 'production',
-      maxAge: refreshTokenExpirationMs ? parseInt(refreshTokenExpirationMs, 10) : undefined,
+      maxAge: Number(refreshTokenExpirationMs) ,
       sameSite: 'strict',
     });
 

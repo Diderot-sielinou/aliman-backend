@@ -57,14 +57,23 @@ export class CashRegisterSession {
   @Column({ type: 'decimal', precision: 12, scale: 2, default: 0.0 })
   initialCash: number;
 
+  // Ce que le vendeur a compté physiquement (billets + pièces)
+  @Column({ type: 'decimal', precision: 12, scale: 2, nullable: true })
+  countedCash: number | null;
+
+  // Ce que le logiciel a calculé (Initial + Ventes Espèces - Sorties Espèces)
+  @Column({ type: 'decimal', precision: 12, scale: 2, nullable: true })
+  calculatedCash: number | null;
+
+  // La différence (Vol ? Erreur ?) : Counted - Calculated
+  @Column({ type: 'decimal', precision: 10, scale: 2, nullable: true })
+  discrepancy: number;
+
   @Column({ type: 'decimal', precision: 12, scale: 2, nullable: true })
   closingCash: number | null;
 
   @Column({ type: 'decimal', precision: 10, scale: 2, nullable: true })
   expectedCash: number;
-
-  @Column({ type: 'decimal', precision: 10, scale: 2, nullable: true })
-  discrepancy: number;
 
   @Column({
     type: 'enum',

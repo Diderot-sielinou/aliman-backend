@@ -1,90 +1,23 @@
 import { Injectable } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
-import { AuditLogs } from '../../entities/audit-logs.entity';
+import { AuditLogs, AuditSeverity as EntityAuditSeverity } from '../../entities/audit-logs.entity';
 import { RequestContextService } from '../context/request-context/request-context.service';
 import { MyLoggerService } from '../../my-logger/my-logger.service';
 
 /**
- * Types of auditable actions
+ * Alternative Audit Service
  */
-export enum AuditAction {
-  // Authentication
-  LOGIN = 'auth.login',
-  LOGOUT = 'auth.logout',
-  LOGIN_FAILED = 'auth.login_failed',
-  PASSWORD_CHANGED = 'auth.password_changed',
-  PASSWORD_RESET_REQUESTED = 'auth.password_reset_requested',
-  
-  // Store Management
-  STORE_CREATED = 'store.created',
-  STORE_UPDATED = 'store.updated',
-  STORE_DELETED = 'store.deleted',
-  STORE_SETTINGS_UPDATED = 'store.settings_updated',
-  
-  // User Management
-  USER_INVITED = 'user.invited',
-  USER_JOINED = 'user.joined',
-  USER_ROLE_CHANGED = 'user.role_changed',
-  USER_DEACTIVATED = 'user.deactivated',
-  USER_REACTIVATED = 'user.reactivated',
-  
-  // Products
-  PRODUCT_CREATED = 'product.created',
-  PRODUCT_UPDATED = 'product.updated',
-  PRODUCT_DELETED = 'product.deleted',
-  PRODUCT_STOCK_ADJUSTED = 'product.stock_adjusted',
-  
-  // Sales
-  SALE_COMPLETED = 'sale.completed',
-  SALE_REFUNDED = 'sale.refunded',
-  SALE_CANCELLED = 'sale.cancelled',
-  
-  // Purchase Orders
-  PURCHASE_ORDER_CREATED = 'purchase_order.created',
-  PURCHASE_ORDER_SENT = 'purchase_order.sent',
-  PURCHASE_ORDER_RECEIVED = 'purchase_order.received',
-  PURCHASE_ORDER_CANCELLED = 'purchase_order.cancelled',
-  
-  // Suppliers
-  SUPPLIER_LINKED = 'supplier.linked',
-  SUPPLIER_UNLINKED = 'supplier.unlinked',
-  SUPPLIER_RATED = 'supplier.rated',
-  
-  // Cash Register
-  CASH_REGISTER_OPENED = 'cash_register.opened',
-  CASH_REGISTER_CLOSED = 'cash_register.closed',
-  CASH_MOVEMENT_RECORDED = 'cash_register.movement',
-  
-  // Inventory
-  INVENTORY_ADJUSTED = 'inventory.adjusted',
-  STOCK_TAKE_COMPLETED = 'inventory.stock_take',
-  
-  // Reports
-  DAMAGED_REPORT_CREATED = 'report.damaged_created',
-  EXPENSE_RECORDED = 'report.expense_recorded',
-}
 
-/**
- * Severity levels for audit events
- */
-export enum AuditSeverity {
-  INFO = 'info',
-  WARNING = 'warning',
-  CRITICAL = 'critical',
-}
-
-export interface AuditLogData {
-  action: AuditAction | string;
+export interface AuditData {
+  action: string;
   entityType: string;
   entityId?: number | string;
-  storeId?: number;
-  userId?: number;
-  storeUserId?: number;
-  oldValue?: Record<string, any>;
-  newValue?: Record<string, any>;
+  description: string;
+  oldValues?: Record<string, any>;
+  newValues?: Record<string, any>;
   metadata?: Record<string, any>;
-  severity?: AuditSeverity;
+  severity?: 'info' | 'warning' | 'critical';
   ipAddress?: string;
   userAgent?: string;
 }
@@ -95,7 +28,7 @@ export class AuditService {
 
   constructor(
     @InjectRepository(AuditLogs)
-    private readonly auditRepo: Repository<AuditLogs>,
+    private readonly auditLogRepo: Repository<AuditLogs>,
     private readonly requestContext: RequestContextService,
     private readonly logger: MyLoggerService,
   ) {}
@@ -103,154 +36,161 @@ export class AuditService {
   /**
    * Log an audit event
    */
-  async log(data: AuditLogData): Promise<AuditLogs> {
+  async log(data: AuditData): Promise<AuditLogs | null> {
     try {
-      // Get context info
       const context = this.requestContext.getContext();
-      
-      const audit = this.auditRepo.create({
-        action: data.action,
-        entityType: data.entityType,
-        entityId: data.entityId?.toString(),
-        storeId: data.storeId || context.storeId,
-        userId: data.userId || context.userId,
-        storeUserId: data.storeUserId || context.storeUserId,
-        oldValue: data.oldValue ? JSON.stringify(data.oldValue) : null,
-        newValue: data.newValue ? JSON.stringify(data.newValue) : null,
-        metadata: data.metadata ? JSON.stringify(data.metadata) : null,
-        severity: data.severity || AuditSeverity.INFO,
-        ipAddress: data.ipAddress,
-        userAgent: data.userAgent,
-        createdAt: new Date(),
-      });
 
-      const saved = await this.auditRepo.save(audit);
+      // ✅ SOLUTION DÉFINITIVE : Construire l'objet directement sans create()
+      const auditLog = new AuditLogs();
+      auditLog.action = data.action;
+      auditLog.entityType = data.entityType;
+      auditLog.entityId = data.entityId?.toString() ?? null as unknown as string;
+      auditLog.oldValue = data.oldValues ? JSON.stringify(data.oldValues) : null as unknown as string;
+      auditLog.newValue = data.newValues ? JSON.stringify(data.newValues) : null as unknown as string;
+      auditLog.metadata = data.metadata 
+        ? JSON.stringify({ ...data.metadata, description: data.description }) 
+        : JSON.stringify({ description: data.description });
+      auditLog.severity = (data.severity || 'info') as EntityAuditSeverity;
+      auditLog.userId = context?.userId ?? null;
+      auditLog.storeId = context?.storeId ?? null;
+      auditLog.storeUserId = context?.storeUserId ?? null;
+      auditLog.ipAddress = data.ipAddress ?? null;
+      auditLog.userAgent = data.userAgent ?? null;
+      auditLog.timestamp = new Date();
 
-      // Also log to console for immediate visibility
-      this.logger.log(
-        `[AUDIT] ${data.action} - ${data.entityType}${data.entityId ? `:${data.entityId}` : ''} by User:${audit.userId}`,
+      const saved = await this.auditLogRepo.save(auditLog);
+
+      // Log to console
+      const logLevel = data.severity === 'critical' ? 'warn' : 'log';
+      this.logger[logLevel](
+        `[AUDIT] ${data.action}: ${data.description}`,
         this.ctx,
       );
 
       return saved;
     } catch (error) {
-      // Don't fail the main operation if audit logging fails
-      this.logger.error(`Failed to log audit event: ${error.message}`, error.stack, this.ctx);
+      // ✅ Proper error typing
+      const errorMessage = error instanceof Error ? error.message : 'Unknown error';
+      const errorStack = error instanceof Error ? error.stack : undefined;
+      
+      this.logger.error(
+        `Failed to log audit event: ${errorMessage}`,
+        errorStack,
+        this.ctx
+      );
+      
       return null;
     }
   }
 
   /**
-   * Log authentication event
+   * Batch log multiple audit events
+   */
+  async logBatch(events: AuditData[]): Promise<void> {
+    for (const event of events) {
+      await this.log(event);
+    }
+  }
+
+  /**
+   * Log authentication events
    */
   async logAuth(
-    action: AuditAction.LOGIN | AuditAction.LOGOUT | AuditAction.LOGIN_FAILED,
+    action: string,
     userId: number,
-    metadata?: Record<string, any>,
+    success: boolean,
+    ipAddress?: string,
+    userAgent?: string,
   ): Promise<void> {
     await this.log({
       action,
       entityType: 'User',
       entityId: userId,
-      userId,
-      metadata,
-      severity: action === AuditAction.LOGIN_FAILED ? AuditSeverity.WARNING : AuditSeverity.INFO,
+      description: `User ${action} ${success ? 'successful' : 'failed'}`,
+      severity: success ? 'info' : 'warning',
+      ipAddress,
+      userAgent,
     });
   }
 
   /**
-   * Log entity change (create, update, delete)
+   * Log CRUD operations
    */
-  async logEntityChange(
-    action: AuditAction | string,
+  async logCRUD(
+    operation: 'CREATE' | 'UPDATE' | 'DELETE',
     entityType: string,
     entityId: number | string,
-    options?: {
-      oldValue?: Record<string, any>;
-      newValue?: Record<string, any>;
-      storeId?: number;
-      metadata?: Record<string, any>;
-    },
+    entityName: string,
+    oldValues?: Record<string, any>,
+    newValues?: Record<string, any>,
   ): Promise<void> {
+    const descriptions = {
+      CREATE: `Created ${entityType.toLowerCase()}: ${entityName}`,
+      UPDATE: `Updated ${entityType.toLowerCase()}: ${entityName}`,
+      DELETE: `Deleted ${entityType.toLowerCase()}: ${entityName}`,
+    };
+
     await this.log({
-      action,
+      action: `${entityType.toUpperCase()}_${operation}`,
       entityType,
       entityId,
-      storeId: options?.storeId,
-      oldValue: options?.oldValue,
-      newValue: options?.newValue,
-      metadata: options?.metadata,
+      description: descriptions[operation],
+      oldValues,
+      newValues,
+      severity: operation === 'DELETE' ? 'warning' : 'info',
     });
   }
 
   /**
-   * Log business event
+   * Query audit logs
    */
-  async logBusinessEvent(
-    action: AuditAction | string,
-    description: string,
-    metadata?: Record<string, any>,
-  ): Promise<void> {
-    await this.log({
-      action,
-      entityType: 'BusinessEvent',
-      metadata: { description, ...metadata },
-    });
-  }
+  async queryLogs(params: {
+    storeId?: number;
+    userId?: number;
+    action?: string;
+    entityType?: string;
+    startDate?: Date;
+    endDate?: Date;
+    page?: number;
+    limit?: number;
+  }) {
+    const page = params.page || 1;
+    const limit = params.limit || 50;
+    const skip = (page - 1) * limit;
 
-  /**
-   * Get audit logs for an entity
-   */
-  async getEntityAuditLogs(
-    entityType: string,
-    entityId: number | string,
-    options?: { limit?: number; offset?: number },
-  ): Promise<{ logs: AuditLogs[]; total: number }> {
-    const [logs, total] = await this.auditRepo.findAndCount({
-      where: { entityType, entityId: entityId.toString() },
-      order: { createdAt: 'DESC' },
-      take: options?.limit || 50,
-      skip: options?.offset || 0,
-    });
+    const qb = this.auditLogRepo
+      .createQueryBuilder('log')
+      .orderBy('log.createdAt', 'DESC');
 
-    return { logs, total };
-  }
-
-  /**
-   * Get audit logs for a store
-   */
-  async getStoreAuditLogs(
-    storeId: number,
-    options?: {
-      action?: string;
-      startDate?: Date;
-      endDate?: Date;
-      limit?: number;
-      offset?: number;
-    },
-  ): Promise<{ logs: AuditLogs[]; total: number }> {
-    const qb = this.auditRepo
-      .createQueryBuilder('audit')
-      .where('audit.storeId = :storeId', { storeId });
-
-    if (options?.action) {
-      qb.andWhere('audit.action = :action', { action: options.action });
+    if (params.storeId) {
+      qb.andWhere('log.storeId = :storeId', { storeId: params.storeId });
+    }
+    if (params.userId) {
+      qb.andWhere('log.userId = :userId', { userId: params.userId });
+    }
+    if (params.action) {
+      qb.andWhere('log.action = :action', { action: params.action });
+    }
+    if (params.entityType) {
+      qb.andWhere('log.entityType = :entityType', { entityType: params.entityType });
+    }
+    if (params.startDate) {
+      qb.andWhere('log.createdAt >= :startDate', { startDate: params.startDate });
+    }
+    if (params.endDate) {
+      qb.andWhere('log.createdAt <= :endDate', { endDate: params.endDate });
     }
 
-    if (options?.startDate) {
-      qb.andWhere('audit.createdAt >= :startDate', { startDate: options.startDate });
-    }
+    const [logs, total] = await qb.skip(skip).take(limit).getManyAndCount();
 
-    if (options?.endDate) {
-      qb.andWhere('audit.createdAt <= :endDate', { endDate: options.endDate });
-    }
-
-    qb.orderBy('audit.createdAt', 'DESC')
-      .take(options?.limit || 100)
-      .skip(options?.offset || 0);
-
-    const [logs, total] = await qb.getManyAndCount();
-
-    return { logs, total };
+    return {
+      data: logs,
+      pagination: {
+        page,
+        limit,
+        total,
+        totalPages: Math.ceil(total / limit),
+      },
+    };
   }
 }

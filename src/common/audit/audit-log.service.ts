@@ -130,21 +130,22 @@ export class AuditLogService {
   async log(entry: AuditLogEntry): Promise<AuditLogs> {
     const context = this.requestContext.getContext();
 
-    const auditLog = this.auditLogRepo.create({
-      action: entry.action,
-      entityType: entry.entityType,
-      entityId: entry.entityId?.toString(),
-      oldValue: entry.oldValues ? JSON.stringify(entry.oldValues) : null,
-      newValue: entry.newValues ? JSON.stringify(entry.newValues) : null,
-      metadata: entry.metadata ? JSON.stringify({ ...entry.metadata, description: entry.description }) : JSON.stringify({ description: entry.description }),
-      severity: (entry.severity || AuditSeverity.INFO) as EntityAuditSeverity,
-      userId: context?.userId,
-      storeId: context?.storeId,
-      storeUserId: context?.storeUserId,
-      ipAddress: entry.ipAddress,
-      userAgent: entry.userAgent,
-      timestamp: new Date(),
-    });
+    const auditLog = new AuditLogs();
+    auditLog.action = entry.action as string;
+    auditLog.entityType = entry.entityType;
+    auditLog.entityId = entry.entityId?.toString() ?? null as unknown as string;
+    auditLog.oldValue = entry.oldValues ? JSON.stringify(entry.oldValues) : null as unknown as string;
+    auditLog.newValue = entry.newValues ? JSON.stringify(entry.newValues) : null as unknown as string;
+    auditLog.metadata = entry.metadata 
+      ? JSON.stringify({ ...entry.metadata, description: entry.description }) 
+      : JSON.stringify({ description: entry.description });
+    auditLog.severity = (entry.severity || AuditSeverity.INFO) as EntityAuditSeverity;
+    auditLog.userId = context?.userId ?? null;
+    auditLog.storeId = context?.storeId ?? null;
+    auditLog.storeUserId = context?.storeUserId ?? null;
+    auditLog.ipAddress = entry.ipAddress ?? null;
+    auditLog.userAgent = entry.userAgent ?? null;
+    auditLog.timestamp = new Date();
 
     const savedLog = await this.auditLogRepo.save(auditLog);
 

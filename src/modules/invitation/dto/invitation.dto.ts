@@ -8,13 +8,21 @@ import {
   IsOptional,
   MaxLength,
   Matches,
+  ValidateIf,
 } from 'class-validator';
 
 // DTO pour créer une invitation
 export class CreateInvitationDto {
-  @IsEmail({}, { message: "L'adresse email doit être valide." })
-  @IsNotEmpty({ message: "L'adresse email est requise." })
-  email: string;
+ // Si phone n'est pas là, email doit être là, et vice versa.
+  @ValidateIf(o => !o.phone)
+  @IsEmail({}, { message: "L'email est invalide" })
+  email?: string;
+
+  @ValidateIf(o => !o.email)
+  @IsString()
+  // Note: IsPhoneNumber requiert parfois le code pays, pour simplifier au début IsString suffit
+  // ou tu peux utiliser une regex pour valider le format local
+  phone?: string;
 
   @IsNumber({}, { message: "L'ID du rôle doit être un nombre." })
   @IsNotEmpty({ message: "L'ID du rôle est requis." })

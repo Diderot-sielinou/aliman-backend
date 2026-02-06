@@ -1,10 +1,11 @@
 import { NestFactory } from '@nestjs/core';
 import { AppModule } from './app.module';
 import { MyLoggerService } from './my-logger/my-logger.service';
-import { ValidationPipe, VersioningType } from '@nestjs/common';
+import { ValidationPipe } from '@nestjs/common';
 import { AllExceptionsFilter } from './common/filters/all-exceptions.filter';
 import { HttpLoggingInterceptor } from './common/interceptors/http-logging.interceptor';
 import { helmetConfig, corsConfig } from './common/security/security.module';
+import { AppConfigService } from './config/config.service';
 import * as cookieParser from 'cookie-parser';
 import * as compression from 'compression';
 import helmet from 'helmet';
@@ -13,21 +14,27 @@ async function bootstrap() {
   const logger = new MyLoggerService();
   const app = await NestFactory.create(AppModule, {
     logger,
-    // Enable raw body for webhooks
     rawBody: true,
   });
 
+  // ✅ Récupérer AppConfigService
+  const configService = app.get(AppConfigService);
+
+  // ✅ Valider les variables d'environnement critiques
+  configService.validateCriticalEnvVars();
+
   app.enableShutdownHooks();
   logger.log('🚀 Starting Alimana POS backend application...', 'Bootstrap');
-  logger.log(`📍 Environment: ${process.env.NODE_ENV || 'development'}`, 'Bootstrap');
+  logger.log(`📍 Environment: ${configService.nodeEnv}`, 'Bootstrap');
+  logger.log(`💰 Currency: ${configService.defaultCurrency}`, 'Bootstrap');
+  logger.log(`🌍 Timezone: ${configService.timezone}`, 'Bootstrap');
 
   // ═══════════════════════════════════════════════════════════════
   // SECURITY MIDDLEWARE
   // ═══════════════════════════════════════════════════════════════
 
-  // Helmet for security headers
-  if (process.env.NODE_ENV === 'production') {
-    app.use(helmet(helmetConfig));
+  if (configService.isProduction) {
+    app.use(helmet(helmetConfig as any)); // ✅ Type cast to avoid Helmet type issues
     logger.log('🔒 Helmet security headers enabled', 'Bootstrap');
   }
 
@@ -35,41 +42,16 @@ async function bootstrap() {
   // CORS CONFIGURATION
   // ═══════════════════════════════════════════════════════════════
 
-  app.enableCors({
-    origin: [
-      'http://localhost:3000',
-      'http://localhost:3001',
-      'https://alimana-gules.vercel.app',
-      'https://www.alimana.cc',
-      'https://alimana.cc',
-      /\.vercel\.app$/,
-    ],
-    methods: 'GET,HEAD,PUT,PATCH,POST,DELETE,OPTIONS',
-    credentials: true,
-    allowedHeaders: [
-      'Content-Type',
-      'Authorization',
-      'X-Requested-With',
-      'Accept',
-      'Origin',
-      'X-Store-Id',
-      'X-Request-Id',
-    ],
-    exposedHeaders: ['X-Total-Count', 'X-Request-Id'],
-    maxAge: 86400,
-  });
+  app.enableCors(corsConfig);
+  logger.log('🌐 CORS enabled', 'Bootstrap');
 
   // ═══════════════════════════════════════════════════════════════
   // MIDDLEWARE
   // ═══════════════════════════════════════════════════════════════
 
-  // Cookie parser
   app.use(cookieParser());
-
-  // Compression for responses
   app.use(compression());
 
-  // Trust proxy (for rate limiting behind reverse proxy)
   const expressApp = app.getHttpAdapter().getInstance();
   expressApp.set('trust proxy', 1);
 
@@ -77,28 +59,17 @@ async function bootstrap() {
   // GLOBAL CONFIGURATION
   // ═══════════════════════════════════════════════════════════════
 
-  // API prefix
   app.setGlobalPrefix('api');
 
-  // API versioning (optional - enable when needed)
-  // app.enableVersioning({
-  //   type: VersioningType.URI,
-  //   defaultVersion: '1',
-  // });
-
-  // Global exception filter
   app.useGlobalFilters(new AllExceptionsFilter(logger));
-
-  // Global HTTP logging interceptor
   app.useGlobalInterceptors(new HttpLoggingInterceptor(logger));
 
-  // Global validation pipe
   app.useGlobalPipes(
     new ValidationPipe({
       transform: true,
       whitelist: true,
       forbidNonWhitelisted: true,
-      disableErrorMessages: process.env.NODE_ENV === 'production',
+      disableErrorMessages: configService.isProduction,
       transformOptions: {
         enableImplicitConversion: true,
       },
@@ -109,11 +80,11 @@ async function bootstrap() {
   // START SERVER
   // ═══════════════════════════════════════════════════════════════
 
-  const port = process.env.PORT || 3000;
+  const port = configService.appPort;
   await app.listen(port);
 
-  logger.log(`✅ Application is running on: http://localhost:${port}/api`, 'Bootstrap');
-  logger.log(`📚 API Documentation: http://localhost:${port}/api/docs (if enabled)`, 'Bootstrap');
+  logger.log(`✅ Application running: ${configService.appUrl}/api`, 'Bootstrap');
+  logger.log(`🎨 Frontend URL: ${configService.frontendUrl}`, 'Bootstrap');
 
   // ═══════════════════════════════════════════════════════════════
   // GRACEFUL SHUTDOWN
@@ -126,7 +97,9 @@ async function bootstrap() {
       logger.log('✅ Application closed gracefully.', 'Shutdown');
       process.exit(0);
     } catch (error) {
-      logger.error('❌ Error during shutdown:', error.stack, 'Shutdown');
+      // ✅ FIX: Proper error typing
+      const errorStack = error instanceof Error ? error.stack : String(error);
+      logger.error('❌ Error during shutdown:', errorStack, 'Shutdown');
       process.exit(1);
     }
   };
@@ -134,7 +107,6 @@ async function bootstrap() {
   process.on('SIGTERM', () => void shutdown('SIGTERM'));
   process.on('SIGINT', () => void shutdown('SIGINT'));
 
-  // Handle uncaught exceptions
   process.on('uncaughtException', (error) => {
     logger.error('Uncaught Exception:', error.stack, 'Bootstrap');
     void shutdown('uncaughtException');
@@ -145,5 +117,4 @@ async function bootstrap() {
   });
 }
 
-// eslint-disable-next-line @typescript-eslint/no-floating-promises
 bootstrap();

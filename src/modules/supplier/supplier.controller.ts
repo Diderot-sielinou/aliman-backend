@@ -26,7 +26,7 @@ import {
 } from './dto/supplier.dto';
 import { StoreJwtGuard } from '../auth/guards/store-jwt.guard';
 import { PermissionsGuard } from '../auth/guards/permissions.guard';
-import { Permissions } from '../auth/decorators/permissions.decorator';
+import { PermissionKeys as Permissions } from '../auth/decorators/permissions.decorator';
 import { StoreAccessGuard } from '../../common/guards/store-access.guard';
 
 // ═══════════════════════════════════════════════════════════════

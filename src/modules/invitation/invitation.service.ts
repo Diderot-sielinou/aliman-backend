@@ -97,7 +97,7 @@ export class InvitationService {
     const expiresAt = new Date();
     expiresAt.setDate(
       expiresAt.getDate() +
-        parseInt(this.configService.jwtRefrehTokenExpiration?.replace('d', '') || '7', 10),
+       Number( this.configService.jwtRefreshTokenExpirationMs),
     );
 
     // 6. Récupérer l'inviteur pour l'audit et l'email
@@ -139,7 +139,7 @@ export class InvitationService {
     // 8. Envoyer l'email d'invitation
     const invitationLink = `${this.configService.frontendUrl}/accept-invite?token=${rawToken}`; // URL de votre frontend
     await this.emailService.sendInvitationEmail(
-      email,
+      email as string,
       invitationLink,
       inviter?.user?.fullName || 'Un administrateur', // Nom de l'inviteur
       store.name,

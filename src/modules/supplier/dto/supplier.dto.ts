@@ -12,7 +12,8 @@ import {
   IsInt,
   ValidateNested,
 } from 'class-validator';
-import { SupplierType, PaymentTerms } from '../../entities/supplier.entity.new';
+import { PaymentTerms } from 'src/entities';
+
 
 // ═══════════════════════════════════════════════════════════════
 // CREATE SUPPLIER DTOs

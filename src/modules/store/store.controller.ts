@@ -47,8 +47,8 @@ export class StoreController {
     const { store, accessToken, refreshToken } =
       await this.storeService.createStore(createStoreDto);
 
-    const accessTokenExpirationMs = this.configService.jwtAccesTokenExpirationMs;
-    const refreshTokenExpirationMs = this.configService.jwtRefrehTokenExpirationMs;
+    const accessTokenExpirationMs = this.configService.jwtAccessTokenExpirationMs;
+    const refreshTokenExpirationMs = this.configService.jwtRefreshTokenExpirationMs;
 
     res.cookie('access_token', accessToken, {
       httpOnly: true,

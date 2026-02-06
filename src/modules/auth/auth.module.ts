@@ -15,7 +15,6 @@ import { JwtStrategy } from './strategies/jwt.strategy';
 import { GoogleStrategy } from './strategies/google.strategy';
 import { StoreJwtStrategy } from './strategies/store-jwt.strategy';
 import { AppConfigModule } from 'src/config/config.module';
-
 import { RequestContextModule } from 'src/common/context/request-context/request-context.module';
 import { MyLoggerModule } from 'src/my-logger/my-logger.module';
 import { PermissionsGuard } from './guards/permissions.guard';
@@ -33,7 +32,7 @@ import { PermissionsGuard } from './guards/permissions.guard';
       useFactory: (config: AppConfigService) => ({
         secret: config.jwtSecret,
         signOptions: {
-          expiresIn: config.jwtAccessTokenExpiration,
+          expiresIn: parseInt(config.jwtAccessTokenExpiration || '86400', 10),
         },
       }),
     }),

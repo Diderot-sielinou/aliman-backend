@@ -10,7 +10,6 @@ export * from './permission.entity';
 export * from './product.entity';
 export * from './category.entity';
 export * from './inventory-movement.entity';
-export * from './inventory-movement-item.entity';
 
 // Sales & Payments
 export * from './sale.entity';

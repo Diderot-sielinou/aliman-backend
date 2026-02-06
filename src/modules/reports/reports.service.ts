@@ -526,8 +526,9 @@ export class ReportsService {
         generated_at: new Date().toISOString(),
       };
     } catch (error) {
+      const err = error as Error;
       // eslint-disable-next-line @typescript-eslint/no-unsafe-argument, @typescript-eslint/no-unsafe-member-access
-      this.logger.error('Failed to generate AI insights', error.stack);
+      this.logger.error('Failed to generate AI insights', err.message, 'ReportsService');
       throw new Error('Inventory analysis temporarily unavailable');
     }
   }

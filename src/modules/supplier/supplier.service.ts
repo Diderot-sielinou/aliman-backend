@@ -64,7 +64,7 @@ export class SupplierService {
     dto: CreateLinkedSupplierDto,
   ): Promise<{ supplier: Supplier; link: StoreSupplierLink }> {
     const { storeUserId } = this.requestContext.getContext();
-    
+
     this.logger.log(`Creating linked supplier for store ${storeId}`, this.ctx);
 
     return this.dataSource.transaction(async (manager) => {
@@ -126,9 +126,9 @@ export class SupplierService {
         supplierId: supplier.id,
         linkType: LinkType.STORE_INVITED,
         status: LinkStatus.ACTIVE,
-        createdById: storeUserId,
+        createdById: storeUserId ?? null!,
         privateNotes: dto.notes,
-      });
+      } as any);
 
       const savedLink = await manager.save(StoreSupplierLink, link);
 
@@ -167,7 +167,7 @@ export class SupplierService {
     if (existingUsername) {
       throw new ConflictException({
         code: 'USERNAME_ALREADY_USED',
-        message: 'Ce nom d\'utilisateur est déjà pris',
+        message: "Ce nom d'utilisateur est déjà pris",
       });
     }
 
@@ -205,7 +205,7 @@ export class SupplierService {
     this.logger.log(`Supplier registered successfully: ID ${savedSupplier.id}`, this.ctx);
 
     // Remove sensitive data before returning
-    delete savedSupplier.passwordHash;
+    savedSupplier.passwordHash = undefined!;
     return savedSupplier;
   }
 
@@ -271,10 +271,9 @@ export class SupplierService {
     const qb = this.supplierRepo
       .createQueryBuilder('supplier')
       .where('supplier.isActive = true')
-      .andWhere(
-        '(supplier.businessName ILIKE :query OR supplier.tradingName ILIKE :query)',
-        { query: `%${dto.query}%` },
-      );
+      .andWhere('(supplier.businessName ILIKE :query OR supplier.tradingName ILIKE :query)', {
+        query: `%${dto.query}%`,
+      });
 
     if (dto.city) {
       qb.andWhere('supplier.city ILIKE :city', { city: `%${dto.city}%` });
@@ -320,7 +319,7 @@ export class SupplierService {
     if (!link) {
       throw new NotFoundException({
         code: 'SUPPLIER_NOT_LINKED',
-        message: 'Ce fournisseur n\'est pas lié à votre boutique',
+        message: "Ce fournisseur n'est pas lié à votre boutique",
       });
     }
 
@@ -380,10 +379,13 @@ export class SupplierService {
       });
     }
 
-    this.logger.log(`Updating store-supplier link: store ${storeId}, supplier ${supplierId}`, this.ctx);
+    this.logger.log(
+      `Updating store-supplier link: store ${storeId}, supplier ${supplierId}`,
+      this.ctx,
+    );
 
     Object.assign(link, dto);
-    link.updatedById = storeUserId;
+    link.updatedById = storeUserId ?? null!;
 
     return this.storeLinkRepo.save(link);
   }
@@ -395,7 +397,10 @@ export class SupplierService {
   /**
    * Link a product to a supplier
    */
-  async linkProductToSupplier(storeId: number, dto: LinkProductToSupplierDto): Promise<ProductSupplier> {
+  async linkProductToSupplier(
+    storeId: number,
+    dto: LinkProductToSupplierDto,
+  ): Promise<ProductSupplier> {
     const { storeUserId } = this.requestContext.getContext();
 
     this.logger.log(
@@ -421,7 +426,7 @@ export class SupplierService {
     if (!storeLink) {
       throw new BadRequestException({
         code: 'SUPPLIER_NOT_LINKED',
-        message: 'Ce fournisseur n\'est pas lié à votre boutique',
+        message: "Ce fournisseur n'est pas lié à votre boutique",
       });
     }
 
@@ -460,11 +465,11 @@ export class SupplierService {
         bulkDiscountPercent: dto.bulkDiscountPercent,
         bulkDiscountThreshold: dto.bulkDiscountThreshold,
         notes: dto.notes,
-        createdById: storeUserId,
+        createdById: storeUserId ?? null!,
         isActive: true,
         isAvailable: true,
         priceLastUpdated: new Date(),
-      });
+      } as any);
 
       return manager.save(ProductSupplier, link);
     });
@@ -516,7 +521,7 @@ export class SupplierService {
       }
 
       Object.assign(link, dto);
-      link.updatedById = storeUserId;
+      link.updatedById = storeUserId ?? null!;
 
       return manager.save(ProductSupplier, link);
     });
@@ -567,7 +572,7 @@ export class SupplierService {
     if (!link) {
       throw new NotFoundException({
         code: 'LINK_NOT_FOUND',
-        message: 'Ce fournisseur n\'est pas lié à votre boutique',
+        message: "Ce fournisseur n'est pas lié à votre boutique",
       });
     }
 
@@ -608,13 +613,13 @@ export class SupplierService {
     if (!link) {
       throw new NotFoundException({
         code: 'LINK_NOT_FOUND',
-        message: 'Ce fournisseur n\'est pas lié à votre boutique',
+        message: "Ce fournisseur n'est pas lié à votre boutique",
       });
     }
 
     // Update link rating
     link.storeRating = rating;
-    link.storeReview = review;
+    link.storeReview = review ?? undefined!;
     await this.storeLinkRepo.save(link);
 
     // Update supplier average rating
@@ -631,10 +636,7 @@ export class SupplierService {
       totalRatings: parseInt(avgResult.count) || 0,
     });
 
-    this.logger.log(
-      `Store ${storeId} rated supplier ${supplierId}: ${rating}/5`,
-      this.ctx,
-    );
+    this.logger.log(`Store ${storeId} rated supplier ${supplierId}: ${rating}/5`, this.ctx);
 
     return link;
   }
@@ -645,7 +647,7 @@ export class SupplierService {
 
   private async sendSupplierInvitation(supplier: Supplier): Promise<void> {
     const token = crypto.randomBytes(32).toString('hex');
-    
+
     await this.supplierRepo.update(supplier.id, {
       invitationToken: token,
       invitationSentAt: new Date(),

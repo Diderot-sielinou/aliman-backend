@@ -1,369 +1,563 @@
-import { throwHttpError } from 'src/common/errors/http-exception.helper';
 import {
   Injectable,
-  BadRequestException,
   NotFoundException,
+  BadRequestException,
   ConflictException,
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { Repository, DataSource } from 'typeorm';
-import { v4 as uuidv4 } from 'uuid';
+import { Repository } from 'typeorm';
+import { ConfigService } from '@nestjs/config';
+import * as crypto from 'crypto';
 import * as bcrypt from 'bcrypt';
-import { RequestContextService } from 'src/common/context/request-context/request-context.service';
-import { AppConfigService } from 'src/config/config.service';
-import { Invitation, InvitationStatus } from 'src/entities/invitation.entity';
-import { Role } from 'src/entities/role.entity';
-import { StoreUser, StoreUserStatus } from 'src/entities/store-user.entity';
-import { Store } from 'src/entities/store.entity';
-import { User, AuthProvider } from 'src/entities/User.entity';
-import { MyLoggerService } from 'src/my-logger/my-logger.service';
-import { AuthService } from '../auth/auth.service';
+
+import { Invitation, InvitationStatus } from '../../entities/invitation.entity';
+import { StoreUser, StoreUserStatus } from '../../entities/store-user.entity';
+import { User } from '../../entities/User.entity';
+import { Store } from '../../entities/store.entity';
+import { Role } from '../../entities/role.entity';
+
+import { RequestContextService } from '../../common/context/request-context/request-context.service';
+import { MyLoggerService } from '../../my-logger/my-logger.service';
+import { EmailService } from '../../common/email/email.service';
+import { WhatsAppService } from '../../common/WHATSAPP/whatsapp.service';
+
 import { CreateInvitationDto, AcceptInvitationDto } from './dto/invitation.dto';
-import { EmailService } from 'src/common/email/email.service';
-import { ErrorCode } from 'src/common/errors/error-codes.enum';
 
 @Injectable()
 export class InvitationService {
+  private readonly ctx = InvitationService.name;
+
   constructor(
     @InjectRepository(Invitation)
-    private invitationRepository: Repository<Invitation>,
-    @InjectRepository(User)
-    private userRepository: Repository<User>,
-    @InjectRepository(Store)
-    private storeRepository: Repository<Store>,
-    @InjectRepository(Role)
-    private roleRepository: Repository<Role>,
+    private readonly invitationRepo: Repository<Invitation>,
     @InjectRepository(StoreUser)
-    private storeUserRepository: Repository<StoreUser>,
-    private readonly emailService: EmailService,
-    private readonly configService: AppConfigService,
+    private readonly storeUserRepo: Repository<StoreUser>,
+    @InjectRepository(User)
+    private readonly userRepo: Repository<User>,
+    @InjectRepository(Store)
+    private readonly storeRepo: Repository<Store>,
+    @InjectRepository(Role)
+    private readonly roleRepo: Repository<Role>,
+    private readonly requestContext: RequestContextService,
     private readonly logger: MyLoggerService,
-    private readonly requestContextService: RequestContextService,
-    private dataSource: DataSource, // Pour les transactions
-    private readonly authService: AuthService, // Pour générer les tokens après acceptation
+    private readonly emailService: EmailService,
+    private readonly whatsappService: WhatsAppService,
+    private readonly configService: ConfigService,
   ) {}
 
-  /**
-   * Crée et envoie une invitation à un utilisateur pour rejoindre une boutique.
-   * @param dto Les données de l'invitation (email, roleId, fullName).
-   * @returns L'invitation créée.
-   */
-  async createInvitation(dto: CreateInvitationDto): Promise<Invitation> {
-    const { email, roleId } = dto;
-    const { storeId, storeUserId: inviterStoreUserId } = this.requestContextService.getContext();
+  // ═══════════════════════════════════════════════════════════════
+  // CRÉATION D'INVITATION
+  // ═══════════════════════════════════════════════════════════════
 
-    if (!storeId || !inviterStoreUserId) {
-      throwHttpError(ErrorCode.CONTEXT_INFO_NOTFOUND);
+  /**
+   * Créer une invitation pour un employé
+   */
+  async createInvitation(storeId: number, dto: CreateInvitationDto): Promise<Invitation> {
+    const { storeUserId } = this.requestContext.getContext();
+
+    // Validation : au moins email OU phone
+    if (!dto.email && !dto.phone) {
+      throw new BadRequestException({
+        code: 'EMAIL_OR_PHONE_REQUIRED',
+        message: 'Au moins un email ou un numéro de téléphone est requis',
+      });
     }
 
-    const store = await this.storeRepository.findOne({ where: { id: storeId } });
+    this.logger.log(`Creating invitation for store ${storeId}, role ${dto.roleId}`, this.ctx);
+
+    // Vérifier que le store existe
+    const store = await this.storeRepo.findOne({ where: { id: storeId } });
     if (!store) {
-      throw new NotFoundException(`Boutique avec l'ID ${storeId} non trouvée.`);
+      throw new NotFoundException({
+        code: 'STORE_NOT_FOUND',
+        message: 'Boutique introuvable',
+      });
     }
 
-    const role = await this.roleRepository.findOne({
-      where: { id: roleId, store: { id: storeId } },
-    });
+    // Vérifier que le rôle existe
+    const role = await this.roleRepo.findOne({ where: { id: dto.roleId } });
     if (!role) {
-      throw new NotFoundException(
-        `Rôle avec l'ID ${roleId} non trouvé ou n'appartient pas à cette boutique.`,
-      );
+      throw new NotFoundException({
+        code: 'ROLE_NOT_FOUND',
+        message: 'Rôle introuvable',
+      });
     }
 
-    //  Vérifier si l'email est déjà un StoreUser ACTIF dans cette boutique
-    const existingStoreUser = await this.storeUserRepository.findOne({
-      where: { user: { email: email }, store: { id: storeId }, status: StoreUserStatus.ACTIVE },
-    });
-    if (existingStoreUser) {
-      throw new ConflictException(
-        `L'utilisateur avec l'email "${email}" est déjà un employé actif de la boutique "${store.name}".`,
-      );
-    }
-
-    // 4. Vérifier si une invitation PENDING existe déjà pour cet email et cette boutique
-    const existingPendingInvitation = await this.invitationRepository.findOne({
-      where: { email: email, store: { id: storeId }, status: InvitationStatus.PENDING },
-    });
-    if (existingPendingInvitation) {
-      throw new ConflictException(
-        `Une invitation en attente existe déjà pour l'email "${email}" dans la boutique "${store.name}".`,
-      );
-    }
-
-    // 5. Générer un token unique et hacher
-    const rawToken = uuidv4(); // Utilise UUID pour un token unique
-    const tokenHash = await bcrypt.hash(rawToken, 10); // Hache le token pour le stockage
-
-    const expiresAt = new Date();
-    expiresAt.setDate(
-      expiresAt.getDate() +
-       Number( this.configService.jwtRefreshTokenExpirationMs),
-    );
-
-    // 6. Récupérer l'inviteur pour l'audit et l'email
-    const inviter = await this.storeUserRepository.findOne({
-      where: { id: inviterStoreUserId },
-      relations: ['user'], // Pour obtenir le nom complet de l'inviteur
-    });
-    if (!inviter) {
-      this.logger.warn(
-        `Inviter StoreUser with ID ${inviterStoreUserId} not found for audit log.`,
-        'InvitationService',
-      );
-      throw new NotFoundException(`Inviteur non trouvé.`);
-    }
-
-    if (!inviter.user) {
-      throw new NotFoundException('Utilisateur de l’inviteur introuvable.');
-    }
-
-    // 7. Créer et sauvegarder l'invitation
-    const invitation = this.invitationRepository.create({
-      email,
-      token: tokenHash,
-      expiresAt,
-      status: InvitationStatus.PENDING,
-      store,
-      storeId: store.id,
-      role,
-      roleId: role.id,
-      invitedBy: inviter,
-      invitedById: inviterStoreUserId,
-    });
-    await this.invitationRepository.save(invitation);
-    this.logger.log(
-      `Invitation créée pour ${email} à rejoindre ${store.name} avec le rôle ${role.name}.`,
-      'InvitationService',
-    );
-
-    // 8. Envoyer l'email d'invitation
-    const invitationLink = `${this.configService.frontendUrl}/accept-invite?token=${rawToken}`; // URL de votre frontend
-    await this.emailService.sendInvitationEmail(
-      email as string,
-      invitationLink,
-      inviter?.user?.fullName || 'Un administrateur', // Nom de l'inviteur
-      store.name,
-      role.name,
-    );
-
-    return invitation;
-  }
-
-  /**
-   * Accepte une invitation.
-   * Cette méthode gère la création/liaison de l'utilisateur global et la création du StoreUser.
-   * @returns Les tokens d'authentification pour la boutique.
-   */
-  async acceptInvitation(
-    rawToken: string,
-    dto: AcceptInvitationDto,
-  ): Promise<{ accessToken: string; refreshToken: string }> {
-    const { password, fullName, phone, avatarUrl } = dto;
-
-    if (!password) {
-      throw new BadRequestException('Mot de passe manquant.');
-    }
-
-    // 1. Trouver et valider l'invitation
-    const invitations = await this.invitationRepository.find({
-      where: { status: InvitationStatus.PENDING }, // Ne chercher que les invitations en attente
-      relations: ['store', 'role', 'role.permissions', 'invitedBy', 'invitedBy.user'],
+    // Vérifier qu'il n'existe pas déjà une invitation en attente
+    const existingInvitation = await this.invitationRepo.findOne({
+      where: [
+        { email: dto.email, storeId, status: InvitationStatus.PENDING },
+        { phone: dto.phone, storeId, status: InvitationStatus.PENDING },
+      ],
     });
 
-    let validInvitation: Invitation | null = null;
-    for (const inv of invitations) {
-      if (await bcrypt.compare(rawToken, inv.token)) {
-        validInvitation = inv;
-        break;
+    if (existingInvitation) {
+      throw new ConflictException({
+        code: 'INVITATION_ALREADY_EXISTS',
+        message: 'Une invitation en attente existe déjà pour cet email ou téléphone',
+      });
+    }
+
+    // Vérifier que l'utilisateur n'existe pas déjà dans ce store
+    if (dto.email) {
+      const existingUser = await this.userRepo.findOne({
+        where: { email: dto.email },
+        relations: ['storeUsers', 'storeUsers.store'],
+      });
+      
+      if (existingUser) {
+        const alreadyInStore = existingUser.storeUsers?.some(
+          (su) => su.store?.id === storeId || su.storeId === storeId,
+        );
+        if (alreadyInStore) {
+          throw new ConflictException({
+            code: 'USER_ALREADY_IN_STORE',
+            message: 'Un utilisateur avec cet email fait déjà partie de cette boutique',
+          });
+        }
       }
     }
 
-    if (!validInvitation) {
-      throw new BadRequestException("Jeton d'invitation invalide ou introuvable.");
-    }
-    if (validInvitation.expiresAt < new Date()) {
-      validInvitation.status = InvitationStatus.EXPIRED;
-      await this.invitationRepository.save(validInvitation);
-      throw new BadRequestException("Le lien d'invitation a expiré.");
-    }
+    // Générer token d'invitation
+    const token = this.generateInvitationToken();
 
-    let user: User | null;
-    let storeUser: StoreUser;
+    // Calculer date d'expiration (7 jours)
+    const expiresAt = new Date();
+    expiresAt.setDate(expiresAt.getDate() + 7);
 
-    try {
-      const tokens = await this.dataSource.transaction(async (manager) => {
-        // 2. Trouver ou créer l'utilisateur global
-        user = await manager
-          .getRepository(User)
-          .findOne({ where: { email: validInvitation.email } });
-        if (user) {
-          // 3. Créer l'entrée StoreUser
-          const existingStoreUserForUserAndStore = await manager.getRepository(StoreUser).findOne({
-            where: { user: { id: user.id }, store: { id: validInvitation.storeId } },
-          });
-          if (existingStoreUserForUserAndStore) {
-            // Si l'utilisateur est déjà un StoreUser pour cette boutique (même s'il était inactif ou en attente)
-            // Mettre à jour son rôle et son statut si nécessaire.
-            storeUser = existingStoreUserForUserAndStore;
-            if (
-              storeUser.status !== StoreUserStatus.ACTIVE ||
-              storeUser.roleId !== validInvitation.roleId
-            ) {
-              storeUser.status = StoreUserStatus.ACTIVE;
-              storeUser.role = validInvitation.role;
-              storeUser.roleId = validInvitation.roleId;
-              await manager.getRepository(StoreUser).save(storeUser);
-              this.logger.log(
-                `Existing StoreUser ${storeUser.id} updated via invitation acceptance.`,
-                'InvitationService',
-              );
-              // 4. Marquer l'invitation comme acceptée
-              validInvitation.status = InvitationStatus.ACCEPTED;
-              await manager.getRepository(Invitation).save(validInvitation);
-              this.logger.log(
-                `Invitation ${validInvitation.id} acceptée par ${user.email}.`,
-                'InvitationService',
-              );
-            }
-          } else {
-            // Créer une nouvelle entrée StoreUser
-            storeUser = manager.getRepository(StoreUser).create({
-              user: user,
-              userId: user.id,
-              store: validInvitation.store,
-              storeId: validInvitation.store.id,
-              role: validInvitation.role,
-              roleId: validInvitation.role.id,
-              status: StoreUserStatus.ACTIVE,
-              joinedAt: new Date(),
-            });
-            await manager.getRepository(StoreUser).save(storeUser);
-            this.logger.log(
-              `New StoreUser created for ${user.email} in store ${validInvitation.store.name}.`,
-              'InvitationService',
-            );
-            // 4. Marquer l'invitation comme acceptée
-            validInvitation.status = InvitationStatus.ACCEPTED;
-            await manager.getRepository(Invitation).save(validInvitation);
-            this.logger.log(
-              `Invitation ${validInvitation.id} acceptée par ${user.email}.`,
-              'InvitationService',
-            );
-          }
-        } else {
-          const hashedPassword = await bcrypt.hash(password, 10);
-          user = manager.getRepository(User).create({
-            email: validInvitation.email,
-            fullName: fullName,
-            password: hashedPassword,
-            isActive: true,
-            authProvider: AuthProvider.LOCAL,
-            phone,
-            avatarUrl,
-            canCreateStore: false, // Les utilisateurs invités ne peuvent pas créer de boutiques par défaut
-          });
-          await manager.getRepository(User).save(user);
-          this.logger.log(`New user ${user.email} created via invitation.`, 'InvitationService');
+    // Créer l'invitation
+    const invitation = this.invitationRepo.create({
+      storeId,
+      email: dto.email,
+      phone: dto.phone,
+      roleId: dto.roleId,
+      roleName: role.name,
+      fullName: dto.fullName,
+      token,
+      status: InvitationStatus.PENDING,
+      expiresAt,
+      invitedById: storeUserId || undefined,
+    });
 
-          // Créer une nouvelle entrée StoreUser
-          storeUser = manager.getRepository(StoreUser).create({
-            user: user,
-            userId: user.id,
-            store: validInvitation.store,
-            storeId: validInvitation.store.id,
-            role: validInvitation.role,
-            roleId: validInvitation.role.id,
-            status: StoreUserStatus.ACTIVE,
-            joinedAt: new Date(),
-          });
-          await manager.getRepository(StoreUser).save(storeUser);
-          this.logger.log(
-            `New StoreUser created for ${user.email} in store ${validInvitation.store.name}.`,
-            'InvitationService',
-          );
-
-          // 4. Marquer l'invitation comme acceptée
-          validInvitation.status = InvitationStatus.ACCEPTED;
-          await manager.getRepository(Invitation).save(validInvitation);
-          this.logger.log(
-            `Invitation ${validInvitation.id} acceptée par ${user.email}.`,
-            'InvitationService',
-          );
-        }
-        //  Générer et retourner les tokens d'authentification pour la nouvelle session de boutique
-        const finalStoreUser = await this.storeUserRepository.findOne({
-          where: { id: storeUser.id },
-          relations: ['user', 'store', 'role', 'role.permissions'],
-        });
-        if (!finalStoreUser) {
-          throw new Error('Erreur interne: StoreUser non trouvé après la transaction.');
-        }
-        return this.authService.generateTokens(finalStoreUser.user, finalStoreUser);
-      });
-      return tokens;
-    } catch (error) {
-      const err = error as Error;
-
-      this.logger.error(
-        `Échec de l'acceptation de l'invitation par ${validInvitation?.email || 'inconnu'}: ${err.message}`,
-        err.stack,
-        'InvitationService',
-      );
-      throw error;
-    }
+    const savedInvitation = await this.invitationRepo.save(invitation);
+    
+    this.logger.log(
+      `Invitation created: ID ${savedInvitation.id}, token ${token}`,
+      this.ctx,
+    );
+    
+    return savedInvitation;
   }
 
+  // ═══════════════════════════════════════════════════════════════
+  // ENVOI D'INVITATION (Email ET WhatsApp)
+  // ═══════════════════════════════════════════════════════════════
+
   /**
-   * Révoque une invitation en attente.
-   * @param storeId L'ID de la boutique.
-   * @param invitationId L'ID de l'invitation à révoquer.
-   * @param revokerStoreUserId L'ID du StoreUser qui révoque l'invitation.
-   * @returns L'invitation révoquée.
+   * Envoyer l'invitation par email
    */
-  async revokeInvitation(
-    storeId: number,
-    invitationId: number,
-    revokerStoreUserId: number,
-  ): Promise<Invitation> {
-    // 2. Trouver l'invitation
-    const invitation = await this.invitationRepository.findOne({
-      where: { id: invitationId, store: { id: storeId } },
-      relations: ['store', 'role', 'invitedBy', 'invitedBy.user'],
+  async sendInvitationEmail(invitationId: number): Promise<{
+    success: boolean;
+    method: 'email';
+  }> {
+    const invitation = await this.invitationRepo.findOne({
+      where: { id: invitationId },
+      relations: ['store', 'invitedBy'],
     });
 
     if (!invitation) {
-      throw new NotFoundException(
-        `Invitation avec l'ID ${invitationId} non trouvée pour la boutique ${storeId}.`,
-      );
-    }
-    if (invitation.status !== InvitationStatus.PENDING) {
-      throw new BadRequestException(
-        `L'invitation avec l'ID ${invitationId} n'est pas en attente et ne peut pas être révoquée.`,
-      );
+      throw new NotFoundException({
+        code: 'INVITATION_NOT_FOUND',
+        message: 'Invitation introuvable',
+      });
     }
 
-    invitation.status = InvitationStatus.CANCELLED;
-    await this.invitationRepository.save(invitation);
-    this.logger.log(
-      `Invitation ${invitation.id} révoquée par StoreUser ${revokerStoreUserId}.`,
-      'InvitationService',
+    if (!invitation.email) {
+      throw new BadRequestException({
+        code: 'NO_EMAIL',
+        message: "Cette invitation n'a pas d'adresse email",
+      });
+    }
+
+    // Générer le lien d'invitation
+    const frontendUrl = this.configService.get('FRONTEND_URL', 'https://app.alimana.cm');
+    const invitationLink = `${frontendUrl}/invitation/accept/${invitation.token}`;
+
+    const inviterName = invitation.invitedBy?.fullName || "Un membre de l'équipe";
+    const storeName = invitation.store.storeName || invitation.store.name;
+
+    await this.emailService.sendInvitationEmail(
+      invitation.email,
+      storeName,
+      inviterName,
+      invitationLink,
+      invitation.expiresAt.toISOString(),
     );
+
+    // Mettre à jour la date d'envoi
+    invitation.sentAt = new Date();
+    await this.invitationRepo.save(invitation);
+
+    this.logger.log(`Invitation email sent: ${invitation.email}`, this.ctx);
+
+    return {
+      success: true,
+      method: 'email',
+    };
+  }
+
+  /**
+   * Générer un lien WhatsApp pour l'invitation
+   */
+  async generateInvitationWhatsAppLink(invitationId: number): Promise<{
+    whatsappLink: string;
+    mobileLink: string;
+    desktopLink: string;
+    success: boolean;
+  }> {
+    const invitation = await this.invitationRepo.findOne({
+      where: { id: invitationId },
+      relations: ['store', 'invitedBy'],
+    });
+
+    if (!invitation) {
+      throw new NotFoundException({
+        code: 'INVITATION_NOT_FOUND',
+        message: 'Invitation introuvable',
+      });
+    }
+
+    if (!invitation.phone) {
+      throw new BadRequestException({
+        code: 'NO_PHONE',
+        message: "Cette invitation n'a pas de numéro de téléphone",
+      });
+    }
+
+    const storeName = invitation.store.storeName || invitation.store.name;
+    const inviterName = invitation.invitedBy?.fullName || "Un membre de l'équipe";
+
+    const result = this.whatsappService.generateEmployeeInviteLink(
+      invitation.phone,
+      storeName,
+      inviterName,
+      invitation.roleName,
+      invitation.token,
+    );
+
+    if (!result.success) {
+      throw new BadRequestException({
+        code: 'INVALID_PHONE',
+        message: 'Numéro de téléphone invalide',
+        details: {
+          phone: invitation.phone,
+          cleanedPhone: result.cleanPhoneNumber,
+        },
+      });
+    }
+
+    const bothLinks = this.whatsappService.getBothLinks({
+      phoneNumber: invitation.phone,
+      message: `Invitation à rejoindre ${storeName}`,
+    });
+
+    invitation.sentAt = new Date();
+    await this.invitationRepo.save(invitation);
+
+    this.logger.log(`WhatsApp invitation link generated for: ${invitation.phone}`, this.ctx);
+
+    return {
+      whatsappLink: result.whatsappLink,
+      mobileLink: bothLinks.mobile,
+      desktopLink: bothLinks.desktop,
+      success: true,
+    };
+  }
+
+  /**
+   * Envoyer un rappel d'invitation
+   */
+  async sendInvitationReminder(
+    invitationId: number,
+    method: 'email' | 'whatsapp',
+  ): Promise<{
+    success: boolean;
+    method: 'email' | 'whatsapp';
+    whatsappLink?: string;
+  }> {
+    const invitation = await this.invitationRepo.findOne({
+      where: { id: invitationId },
+      relations: ['store', 'invitedBy'],
+    });
+
+    if (!invitation) {
+      throw new NotFoundException({
+        code: 'INVITATION_NOT_FOUND',
+        message: 'Invitation introuvable',
+      });
+    }
+
+    if (invitation.status !== InvitationStatus.PENDING) {
+      throw new BadRequestException({
+        code: 'INVITATION_NOT_PENDING',
+        message: "Cette invitation n'est plus en attente",
+      });
+    }
+
+    const storeName = invitation.store.storeName || invitation.store.name;
+    const inviterName = invitation.invitedBy?.fullName || "Un membre de l'équipe";
+
+    if (method === 'email') {
+      if (!invitation.email) {
+        throw new BadRequestException({
+          code: 'NO_EMAIL',
+          message: "Cette invitation n'a pas d'adresse email",
+        });
+      }
+
+      const frontendUrl = this.configService.get('FRONTEND_URL', 'https://app.alimana.cm');
+      const invitationLink = `${frontendUrl}/invitation/accept/${invitation.token}`;
+
+      await this.emailService.sendInvitationEmail(
+        invitation.email,
+        storeName,
+        inviterName,
+        invitationLink,
+        invitation.expiresAt.toISOString(),
+      );
+
+      return {
+        success: true,
+        method: 'email',
+      };
+    } else {
+      if (!invitation.phone) {
+        throw new BadRequestException({
+          code: 'NO_PHONE',
+          message: "Cette invitation n'a pas de numéro de téléphone",
+        });
+      }
+
+      const result = this.whatsappService.generateInvitationReminderLink(
+        invitation.phone,
+        storeName,
+        inviterName,
+        invitation.token,
+      );
+
+      return {
+        success: true,
+        method: 'whatsapp',
+        whatsappLink: result.whatsappLink,
+      };
+    }
+  }
+
+  // ═══════════════════════════════════════════════════════════════
+  // ACCEPTATION D'INVITATION
+  // ═══════════════════════════════════════════════════════════════
+
+  /**
+   * Accepter une invitation
+   */
+  async acceptInvitation(dto: AcceptInvitationDto): Promise<StoreUser> {
+    const invitation = await this.invitationRepo.findOne({
+      where: { token: dto.token },
+      relations: ['store', 'role'],
+    });
+
+    if (!invitation) {
+      throw new NotFoundException({
+        code: 'INVITATION_NOT_FOUND',
+        message: 'Invitation invalide ou expirée',
+      });
+    }
+
+    if (invitation.status !== InvitationStatus.PENDING) {
+      throw new BadRequestException({
+        code: 'INVITATION_ALREADY_USED',
+        message: 'Cette invitation a déjà été utilisée',
+      });
+    }
+
+    if (invitation.expiresAt && new Date() > invitation.expiresAt) {
+      invitation.status = InvitationStatus.EXPIRED;
+      await this.invitationRepo.save(invitation);
+
+      throw new BadRequestException({
+        code: 'INVITATION_EXPIRED',
+        message: 'Cette invitation a expiré',
+      });
+    }
+
+    // ✅ ÉTAPE 1 : Vérifier si un User existe déjà avec cet email
+    let user: User | null = null;
+
+    if (invitation.email) {
+      user = await this.userRepo.findOne({
+        where: { email: invitation.email },
+        relations: ['storeUsers'],
+      });
+
+      if (user) {
+        // Vérifier s'il est déjà dans ce store
+        const existingStoreUser = await this.storeUserRepo.findOne({
+          where: {
+            userId: user.id,
+            storeId: invitation.storeId,
+          },
+        });
+
+        if (existingStoreUser) {
+          throw new ConflictException({
+            code: 'USER_ALREADY_IN_STORE',
+            message: 'Vous faites déjà partie de cette boutique',
+          });
+        }
+      }
+    }
+
+    // ✅ ÉTAPE 2 : Si User n'existe pas, le créer
+    if (!user) {
+      const hashedPassword = dto.password
+        ? await bcrypt.hash(dto.password, 10)
+        : undefined;
+
+      user = this.userRepo.create({
+        email: invitation.email,
+        fullName: dto.fullName,
+        phone: dto.phone || invitation.phone,
+        password: hashedPassword,
+        avatarUrl: dto.avatarUrl,
+        isEmailVerified: true,
+        isActive: true,
+        canCreateStore: false,
+      });
+
+      user = await this.userRepo.save(user);
+      this.logger.log(`User created: ID ${user.id}, email ${user.email}`, this.ctx);
+    }
+
+    // ✅ ÉTAPE 3 : Créer le StoreUser (lien User <-> Store)
+    const storeUser = this.storeUserRepo.create({
+      userId: user.id,
+      storeId: invitation.storeId,
+      roleId: invitation.roleId,
+      status: StoreUserStatus.ACTIVE,
+      joinedAt: new Date(),
+      // Dénormalisation pour faciliter les requêtes
+      email: invitation.email,
+      fullName: dto.fullName,
+    });
+
+    const savedStoreUser = await this.storeUserRepo.save(storeUser);
+
+    // ✅ ÉTAPE 4 : Marquer l'invitation comme acceptée
+    invitation.status = InvitationStatus.ACCEPTED;
+    invitation.acceptedAt = new Date();
+    invitation.acceptedById = savedStoreUser.id;
+    await this.invitationRepo.save(invitation);
+
+    this.logger.log(
+      `Invitation accepted: StoreUser ${savedStoreUser.id} created for User ${user.id} in Store ${invitation.storeId}`,
+      this.ctx,
+    );
+
+    return savedStoreUser;
+  }
+
+  // ═══════════════════════════════════════════════════════════════
+  // GESTION DES INVITATIONS
+  // ═══════════════════════════════════════════════════════════════
+
+  /**
+   * Lister les invitations d'une boutique
+   */
+  async getStoreInvitations(storeId: number, status?: InvitationStatus): Promise<Invitation[]> {
+    const where: any = { storeId };
+    if (status) {
+      where.status = status;
+    }
+
+    return this.invitationRepo.find({
+      where,
+      relations: ['role', 'invitedBy'],
+      order: { createdAt: 'DESC' },
+    });
+  }
+
+  /**
+   * Obtenir une invitation par token
+   */
+  async getInvitationByToken(token: string): Promise<Invitation> {
+    const invitation = await this.invitationRepo.findOne({
+      where: { token },
+      relations: ['store', 'role'],
+    });
+
+    if (!invitation) {
+      throw new NotFoundException({
+        code: 'INVITATION_NOT_FOUND',
+        message: 'Invitation introuvable',
+      });
+    }
 
     return invitation;
   }
 
   /**
-   * Récupère toutes les invitations pour une boutique donnée.
-   * @param storeId L'ID de la boutique.
-   * @returns Liste des invitations.
+   * Annuler une invitation
    */
-  async findAllInvitations(storeId: number): Promise<Invitation[]> {
-    const invitations = await this.invitationRepository.find({
-      where: { store: { id: storeId } },
-      relations: ['role', 'invitedBy', 'invitedBy.user'],
-      order: { createdAt: 'DESC' },
+  async cancelInvitation(invitationId: number): Promise<void> {
+    const invitation = await this.invitationRepo.findOne({
+      where: { id: invitationId },
     });
 
-    return invitations;
+    if (!invitation) {
+      throw new NotFoundException({
+        code: 'INVITATION_NOT_FOUND',
+        message: 'Invitation introuvable',
+      });
+    }
+
+    if (invitation.status !== InvitationStatus.PENDING) {
+      throw new BadRequestException({
+        code: 'INVITATION_NOT_PENDING',
+        message: 'Cette invitation ne peut pas être annulée',
+      });
+    }
+
+    invitation.status = InvitationStatus.CANCELLED;
+    await this.invitationRepo.save(invitation);
+
+    this.logger.log(`Invitation ${invitationId} cancelled`, this.ctx);
+  }
+
+  /**
+   * Supprimer les invitations expirées
+   */
+  async cleanExpiredInvitations(): Promise<number> {
+    const result = await this.invitationRepo
+      .createQueryBuilder()
+      .update(Invitation)
+      .set({ status: InvitationStatus.EXPIRED })
+      .where('status = :status', { status: InvitationStatus.PENDING })
+      .andWhere('expiresAt < :now', { now: new Date() })
+      .execute();
+
+    this.logger.log(`${result.affected} expired invitations cleaned`, this.ctx);
+
+    return result.affected || 0;
+  }
+
+  // ═══════════════════════════════════════════════════════════════
+  // UTILITIES
+  // ═══════════════════════════════════════════════════════════════
+
+  /**
+   * Générer un token d'invitation sécurisé
+   */
+  private generateInvitationToken(): string {
+    return crypto.randomBytes(32).toString('hex');
   }
 }

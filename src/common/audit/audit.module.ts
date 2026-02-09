@@ -5,6 +5,7 @@ import { AuditService } from './audit.service';
 import { AuditLogService } from './audit-log.service';
 import { RequestContextModule } from '../context/request-context/request-context.module';
 import { MyLoggerModule } from '../../my-logger/my-logger.module';
+import { AuditController } from './Audit.controller';
 
 @Global()
 @Module({
@@ -13,6 +14,7 @@ import { MyLoggerModule } from '../../my-logger/my-logger.module';
     RequestContextModule,
     MyLoggerModule,
   ],
+  controllers: [AuditController],
   providers: [AuditService, AuditLogService],
   exports: [AuditService, AuditLogService],
 })

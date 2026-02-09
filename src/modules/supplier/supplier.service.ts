@@ -6,30 +6,23 @@ import {
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository, DataSource, ILike, In } from 'typeorm';
-import * as bcrypt from 'bcrypt';
-import * as crypto from 'crypto';
 
-import { Supplier, SupplierType, SupplierVerificationStatus } from '../../entities/supplier.entity';
-import { StoreSupplierLink, LinkType, LinkStatus } from '../../entities/store-supplier-link.entity';
+import { Supplier, PreferredContactMethod, PaymentTerms } from '../../entities/supplier.entity';
 import { ProductSupplier } from '../../entities/product-supplier.entity';
 import { Product } from '../../entities/product.entity';
-import { Store } from '../../entities/store.entity';
 
 import { RequestContextService } from '../../common/context/request-context/request-context.service';
 import { MyLoggerService } from '../../my-logger/my-logger.service';
-import { EmailService } from '../../common/email/email.service';
 
 import {
-  CreateLinkedSupplierDto,
-  RegisterSupplierDto,
+  CreateSupplierDto,
   UpdateSupplierDto,
-  LinkSupplierToStoreDto,
-  UpdateStoreLinkDto,
   LinkProductToSupplierDto,
   UpdateProductSupplierLinkDto,
   ListSuppliersQueryDto,
   SearchSuppliersDto,
 } from './dto/supplier.dto';
+import { WhatsAppService } from 'src/common/WHATSAPP/whatsapp.service';
 
 @Injectable()
 export class SupplierService {
@@ -38,174 +31,71 @@ export class SupplierService {
   constructor(
     @InjectRepository(Supplier)
     private readonly supplierRepo: Repository<Supplier>,
-    @InjectRepository(StoreSupplierLink)
-    private readonly storeLinkRepo: Repository<StoreSupplierLink>,
     @InjectRepository(ProductSupplier)
     private readonly productSupplierRepo: Repository<ProductSupplier>,
     @InjectRepository(Product)
     private readonly productRepo: Repository<Product>,
-    @InjectRepository(Store)
-    private readonly storeRepo: Repository<Store>,
     private readonly dataSource: DataSource,
     private readonly requestContext: RequestContextService,
     private readonly logger: MyLoggerService,
-    private readonly emailService: EmailService,
+    private readonly whatsappService: WhatsAppService,
   ) {}
 
   // ═══════════════════════════════════════════════════════════════
-  // SUPPLIER CREATION
+  // SUPPLIER CREATION (Modèle Carnet d'adresses)
   // ═══════════════════════════════════════════════════════════════
 
   /**
-   * Create a linked-only supplier (added by store)
+   * Créer un nouveau fournisseur (simple contact)
    */
-  async createLinkedSupplier(
-    storeId: number,
-    dto: CreateLinkedSupplierDto,
-  ): Promise<{ supplier: Supplier; link: StoreSupplierLink }> {
-    const { storeUserId } = this.requestContext.getContext();
+  async createSupplier(storeId: number, dto: CreateSupplierDto): Promise<Supplier> {
+    this.logger.log(`Creating supplier for store ${storeId}`, this.ctx);
 
-    this.logger.log(`Creating linked supplier for store ${storeId}`, this.ctx);
-
-    return this.dataSource.transaction(async (manager) => {
-      // Check if supplier with same name already exists globally
-      const existingByName = await manager.findOne(Supplier, {
-        where: { businessName: ILike(dto.businessName.trim()) },
-      });
-
-      let supplier: Supplier;
-
-      if (existingByName) {
-        // Supplier exists, just link to store
-        this.logger.log(`Supplier ${dto.businessName} already exists, linking to store`, this.ctx);
-        supplier = existingByName;
-
-        // Check if already linked to this store
-        const existingLink = await manager.findOne(StoreSupplierLink, {
-          where: { storeId, supplierId: supplier.id },
-        });
-
-        if (existingLink) {
-          throw new ConflictException({
-            code: 'SUPPLIER_ALREADY_LINKED',
-            message: `Ce fournisseur est déjà lié à votre boutique`,
-            supplierId: supplier.id,
-          });
-        }
-      } else {
-        // Create new supplier
-        supplier = manager.create(Supplier, {
-          type: SupplierType.LINKED_ONLY,
-          verificationStatus: SupplierVerificationStatus.PENDING,
-          businessName: dto.businessName.trim(),
-          tradingName: dto.tradingName?.trim(),
-          email: dto.email,
-          phone: dto.phone,
-          alternatePhone: dto.alternatePhone,
-          whatsappNumber: dto.whatsappNumber,
-          city: dto.city,
-          neighborhood: dto.neighborhood,
-          detailedAddress: dto.detailedAddress,
-          categories: dto.categories,
-          deliveryZones: dto.deliveryZones,
-          minimumOrderAmount: dto.minimumOrderAmount,
-          defaultPaymentTerms: dto.defaultPaymentTerms,
-          defaultDeliveryCost: dto.defaultDeliveryCost,
-          defaultLeadTimeDays: dto.defaultLeadTimeDays,
-          createdByStoreId: storeId,
-          isActive: true,
-        });
-
-        supplier = await manager.save(Supplier, supplier);
-        this.logger.log(`Created new linked supplier ID ${supplier.id}`, this.ctx);
-      }
-
-      // Create store-supplier link
-      const link = manager.create(StoreSupplierLink, {
+    // 1. Vérifier doublon par nom dans CE store
+    const existing = await this.supplierRepo.findOne({
+      where: {
         storeId,
-        supplierId: supplier.id,
-        linkType: LinkType.STORE_INVITED,
-        status: LinkStatus.ACTIVE,
-        createdById: storeUserId ?? null!,
-        privateNotes: dto.notes,
-      } as any);
-
-      const savedLink = await manager.save(StoreSupplierLink, link);
-
-      // Update supplier stats
-      await manager.increment(Supplier, { id: supplier.id }, 'totalStoresServed', 1);
-
-      // Send invitation email if requested
-      if (dto.sendInvitation && dto.email) {
-        await this.sendSupplierInvitation(supplier);
-      }
-
-      return { supplier, link: savedLink };
+        businessName: ILike(dto.businessName.trim()),
+      },
     });
-  }
 
-  /**
-   * Register a new supplier (self-registration)
-   */
-  async registerSupplier(dto: RegisterSupplierDto): Promise<Supplier> {
-    this.logger.log(`Registering new supplier: ${dto.businessName}`, this.ctx);
-
-    // Check for existing email/username
-    const existingEmail = await this.supplierRepo.findOne({
-      where: { email: dto.email.toLowerCase() },
-    });
-    if (existingEmail) {
+    if (existing) {
       throw new ConflictException({
-        code: 'EMAIL_ALREADY_USED',
-        message: 'Cette adresse email est déjà utilisée',
+        code: 'SUPPLIER_ALREADY_EXISTS',
+        message: 'Un fournisseur avec ce nom existe déjà dans votre boutique',
       });
     }
 
-    const existingUsername = await this.supplierRepo.findOne({
-      where: { username: dto.username.toLowerCase() },
-    });
-    if (existingUsername) {
-      throw new ConflictException({
-        code: 'USERNAME_ALREADY_USED',
-        message: "Ce nom d'utilisateur est déjà pris",
-      });
-    }
-
-    // Hash password
-    const passwordHash = await bcrypt.hash(dto.password, 12);
-
+    // 2. Créer le fournisseur (simple !)
     const supplier = this.supplierRepo.create({
-      type: SupplierType.REGISTERED,
-      verificationStatus: SupplierVerificationStatus.PENDING,
+      storeId, // ✅ Chaque fournisseur appartient à 1 boutique
       businessName: dto.businessName.trim(),
       tradingName: dto.tradingName?.trim(),
-      email: dto.email.toLowerCase(),
+      contactPerson: dto.contactPerson,
       phone: dto.phone,
-      username: dto.username.toLowerCase(),
-      passwordHash,
-      rccm: dto.rccm,
-      nif: dto.nif,
-      country: dto.country || 'Cameroun',
-      region: dto.region,
+      alternatePhone: dto.alternatePhone,
+      whatsappNumber: dto.whatsappNumber || dto.phone, // Par défaut = phone
+      email: dto.email,
+      preferredContactMethod: dto.preferredContactMethod || PreferredContactMethod.WHATSAPP,
       city: dto.city,
       neighborhood: dto.neighborhood,
       detailedAddress: dto.detailedAddress,
       categories: dto.categories,
       deliveryZones: dto.deliveryZones,
       minimumOrderAmount: dto.minimumOrderAmount,
-      defaultPaymentTerms: dto.defaultPaymentTerms,
+      defaultPaymentTerms: dto.defaultPaymentTerms || PaymentTerms.CASH_ON_DELIVERY, // ✅ Enum
+      customPaymentDays: dto.customPaymentDays,
+      defaultDeliveryCost: dto.defaultDeliveryCost || 0,
+      defaultLeadTimeDays: dto.defaultLeadTimeDays || 3,
+      freeDeliveryThreshold: dto.freeDeliveryThreshold,
+      notes: dto.notes,
+      tags: dto.tags,
+      isFavorite: dto.isFavorite || false,
       isActive: true,
     });
 
     const savedSupplier = await this.supplierRepo.save(supplier);
-
-    // Send welcome email
-    await this.sendWelcomeEmail(savedSupplier);
-
-    this.logger.log(`Supplier registered successfully: ID ${savedSupplier.id}`, this.ctx);
-
-    // Remove sensitive data before returning
-    savedSupplier.passwordHash = undefined!;
+    this.logger.log(`Supplier created: ID ${savedSupplier.id}`, this.ctx);
     return savedSupplier;
   }
 
@@ -214,26 +104,27 @@ export class SupplierService {
   // ═══════════════════════════════════════════════════════════════
 
   /**
-   * Get suppliers for a store (linked suppliers)
+   * Obtenir tous les fournisseurs d'une boutique
    */
   async getStoreSuppliers(storeId: number, query: ListSuppliersQueryDto) {
     const page = query.page || 1;
     const limit = query.limit || 20;
     const skip = (page - 1) * limit;
 
-    const qb = this.storeLinkRepo
-      .createQueryBuilder('link')
-      .leftJoinAndSelect('link.supplier', 'supplier')
-      .where('link.storeId = :storeId', { storeId })
-      .andWhere('link.status = :status', { status: LinkStatus.ACTIVE });
+    // ✅ Requête directe sur Supplier (plus de join complexe)
+    const qb = this.supplierRepo
+      .createQueryBuilder('supplier')
+      .where('supplier.storeId = :storeId', { storeId });
 
+    // Recherche
     if (query.search) {
       qb.andWhere(
-        '(supplier.businessName ILIKE :search OR supplier.tradingName ILIKE :search OR supplier.phone ILIKE :search)',
+        '(supplier.businessName ILIKE :search OR supplier.tradingName ILIKE :search OR supplier.phone ILIKE :search OR supplier.whatsappNumber ILIKE :search)',
         { search: `%${query.search}%` },
       );
     }
 
+    // Filtres
     if (query.category) {
       qb.andWhere(':category = ANY(supplier.categories)', { category: query.category });
     }
@@ -246,9 +137,19 @@ export class SupplierService {
       qb.andWhere('supplier.isActive = :isActive', { isActive: query.isActive });
     }
 
-    // Sorting
-    const sortField = query.sortBy || 'link.createdAt';
-    const sortOrder = query.sortOrder || 'DESC';
+    if (query.isFavorite) {
+      qb.andWhere('supplier.isFavorite = true');
+    }
+
+    if (query.preferredContactMethod) {
+      qb.andWhere('supplier.preferredContactMethod = :method', {
+        method: query.preferredContactMethod,
+      });
+    }
+
+    // Tri
+    const sortField = query.sortBy || 'supplier.businessName';
+    const sortOrder = query.sortOrder || 'ASC';
     qb.orderBy(sortField, sortOrder);
 
     const [items, total] = await qb.skip(skip).take(limit).getManyAndCount();
@@ -265,12 +166,13 @@ export class SupplierService {
   }
 
   /**
-   * Search all suppliers (for linking)
+   * Rechercher des fournisseurs
    */
-  async searchSuppliers(dto: SearchSuppliersDto): Promise<Supplier[]> {
+  async searchSuppliers(storeId: number, dto: SearchSuppliersDto): Promise<Supplier[]> {
     const qb = this.supplierRepo
       .createQueryBuilder('supplier')
-      .where('supplier.isActive = true')
+      .where('supplier.storeId = :storeId', { storeId })
+      .andWhere('supplier.isActive = true')
       .andWhere('(supplier.businessName ILIKE :query OR supplier.tradingName ILIKE :query)', {
         query: `%${dto.query}%`,
       });
@@ -290,11 +192,11 @@ export class SupplierService {
   }
 
   /**
-   * Get supplier by ID
+   * Obtenir un fournisseur par ID
    */
-  async getSupplierById(supplierId: number): Promise<Supplier> {
+  async getSupplierById(storeId: number, supplierId: number): Promise<Supplier> {
     const supplier = await this.supplierRepo.findOne({
-      where: { id: supplierId },
+      where: { id: supplierId, storeId },
     });
 
     if (!supplier) {
@@ -308,36 +210,40 @@ export class SupplierService {
   }
 
   /**
-   * Get supplier detail for a store (including link info)
+   * Obtenir les détails complets d'un fournisseur
    */
   async getStoreSupplierDetail(storeId: number, supplierId: number) {
-    const link = await this.storeLinkRepo.findOne({
-      where: { storeId, supplierId },
-      relations: ['supplier'],
-    });
+    const supplier = await this.getSupplierById(storeId, supplierId);
 
-    if (!link) {
-      throw new NotFoundException({
-        code: 'SUPPLIER_NOT_LINKED',
-        message: "Ce fournisseur n'est pas lié à votre boutique",
-      });
-    }
-
-    // Get products linked to this supplier for this store
+    // Obtenir les produits liés
     const productLinks = await this.productSupplierRepo.find({
       where: { storeId, supplierId },
       relations: ['product'],
     });
 
+    // Obtenir les statistiques depuis PurchaseOrder
+    const ordersStats = await this.dataSource
+      .getRepository('PurchaseOrder')
+      .createQueryBuilder('order')
+      .select('COUNT(*)', 'totalOrders')
+      .addSelect('SUM(order.totalAmount)', 'totalSpent')
+      .addSelect('AVG(order.totalAmount)', 'averageOrderValue')
+      .addSelect('MAX(order.createdAt)', 'lastOrderDate')
+      .where('order.storeId = :storeId', { storeId })
+      .andWhere('order.supplierId = :supplierId', { supplierId })
+      .andWhere('order.status NOT IN (:...excludedStatuses)', {
+        excludedStatuses: ['CANCELLED', 'DRAFT'],
+      })
+      .getRawOne();
+
     return {
-      supplier: link.supplier,
-      linkInfo: link,
+      supplier,
       products: productLinks,
       stats: {
-        totalOrders: link.totalOrders,
-        totalSpent: link.totalSpent,
-        averageOrderValue: link.averageOrderValue,
-        lastOrderDate: link.lastOrderDate,
+        totalOrders: parseInt(ordersStats?.totalOrders || '0'),
+        totalSpent: parseFloat(ordersStats?.totalSpent || '0'),
+        averageOrderValue: parseFloat(ordersStats?.averageOrderValue || '0'),
+        lastOrderDate: ordersStats?.lastOrderDate || null,
       },
     };
   }
@@ -347,10 +253,14 @@ export class SupplierService {
   // ═══════════════════════════════════════════════════════════════
 
   /**
-   * Update supplier info
+   * Mettre à jour un fournisseur
    */
-  async updateSupplier(supplierId: number, dto: UpdateSupplierDto): Promise<Supplier> {
-    const supplier = await this.getSupplierById(supplierId);
+  async updateSupplier(
+    storeId: number,
+    supplierId: number,
+    dto: UpdateSupplierDto,
+  ): Promise<Supplier> {
+    const supplier = await this.getSupplierById(storeId, supplierId);
 
     this.logger.log(`Updating supplier ${supplierId}`, this.ctx);
 
@@ -359,35 +269,56 @@ export class SupplierService {
   }
 
   /**
-   * Update store-supplier link
+   * Noter un fournisseur
    */
-  async updateStoreLink(
+  async rateSupplier(
     storeId: number,
     supplierId: number,
-    dto: UpdateStoreLinkDto,
-  ): Promise<StoreSupplierLink> {
-    const { storeUserId } = this.requestContext.getContext();
-
-    const link = await this.storeLinkRepo.findOne({
-      where: { storeId, supplierId },
-    });
-
-    if (!link) {
-      throw new NotFoundException({
-        code: 'LINK_NOT_FOUND',
-        message: 'Relation boutique-fournisseur introuvable',
+    rating: number,
+    review?: string,
+  ): Promise<Supplier> {
+    if (rating < 1 || rating > 5) {
+      throw new BadRequestException({
+        code: 'INVALID_RATING',
+        message: 'La note doit être entre 1 et 5',
       });
     }
 
-    this.logger.log(
-      `Updating store-supplier link: store ${storeId}, supplier ${supplierId}`,
-      this.ctx,
-    );
+    const supplier = await this.getSupplierById(storeId, supplierId);
 
-    Object.assign(link, dto);
-    link.updatedById = storeUserId ?? null!;
+    // Calculer nouvelle moyenne
+    const totalRatings = supplier.totalRatings || 0;
+    const currentAvg = supplier.averageRating || 0;
+    const newAvg = (currentAvg * totalRatings + rating) / (totalRatings + 1);
 
-    return this.storeLinkRepo.save(link);
+    supplier.averageRating = newAvg;
+    supplier.totalRatings = totalRatings + 1;
+
+    // Stocker le review dans les notes
+    if (review) {
+      const timestamp = new Date().toISOString();
+      const reviewNote = `[${timestamp}] Note: ${rating}/5 - ${review}`;
+      supplier.notes = (supplier.notes || '') + '\n' + reviewNote;
+    }
+
+    await this.supplierRepo.save(supplier);
+
+    this.logger.log(`Supplier ${supplierId} rated: ${rating}/5`, this.ctx);
+
+    return supplier;
+  }
+
+  /**
+   * Archiver/Supprimer un fournisseur
+   */
+  async deleteSupplier(storeId: number, supplierId: number): Promise<void> {
+    const supplier = await this.getSupplierById(storeId, supplierId);
+
+    // Soft delete (archiver)
+    supplier.isActive = false;
+    await this.supplierRepo.save(supplier);
+
+    this.logger.log(`Supplier ${supplierId} archived from store ${storeId}`, this.ctx);
   }
 
   // ═══════════════════════════════════════════════════════════════
@@ -395,7 +326,7 @@ export class SupplierService {
   // ═══════════════════════════════════════════════════════════════
 
   /**
-   * Link a product to a supplier
+   * Lier un produit à un fournisseur
    */
   async linkProductToSupplier(
     storeId: number,
@@ -408,7 +339,7 @@ export class SupplierService {
       this.ctx,
     );
 
-    // Verify product belongs to store
+    // Vérifier que le produit appartient au store
     const product = await this.productRepo.findOne({
       where: { id: dto.productId, storeId },
     });
@@ -419,18 +350,18 @@ export class SupplierService {
       });
     }
 
-    // Verify supplier is linked to store
-    const storeLink = await this.storeLinkRepo.findOne({
-      where: { storeId, supplierId: dto.supplierId, status: LinkStatus.ACTIVE },
+    // Vérifier que le fournisseur appartient au store
+    const supplier = await this.supplierRepo.findOne({
+      where: { id: dto.supplierId, storeId, isActive: true },
     });
-    if (!storeLink) {
+    if (!supplier) {
       throw new BadRequestException({
-        code: 'SUPPLIER_NOT_LINKED',
-        message: "Ce fournisseur n'est pas lié à votre boutique",
+        code: 'SUPPLIER_NOT_FOUND',
+        message: "Ce fournisseur n'existe pas dans votre boutique",
       });
     }
 
-    // Check if link already exists
+    // Vérifier si le lien existe déjà
     const existingLink = await this.productSupplierRepo.findOne({
       where: { productId: dto.productId, supplierId: dto.supplierId },
     });
@@ -442,7 +373,7 @@ export class SupplierService {
     }
 
     return this.dataSource.transaction(async (manager) => {
-      // If setting as primary, unset other primaries
+      // Si primary, retirer les autres primaries
       if (dto.isPrimary) {
         await manager.update(
           ProductSupplier,
@@ -465,7 +396,7 @@ export class SupplierService {
         bulkDiscountPercent: dto.bulkDiscountPercent,
         bulkDiscountThreshold: dto.bulkDiscountThreshold,
         notes: dto.notes,
-        createdById: storeUserId ?? null!,
+        createdById: storeUserId ?? null,
         isActive: true,
         isAvailable: true,
         priceLastUpdated: new Date(),
@@ -476,7 +407,7 @@ export class SupplierService {
   }
 
   /**
-   * Update product-supplier link
+   * Mettre à jour un lien produit-fournisseur
    */
   async updateProductSupplierLink(
     storeId: number,
@@ -497,7 +428,7 @@ export class SupplierService {
     }
 
     return this.dataSource.transaction(async (manager) => {
-      // If setting as primary, unset other primaries
+      // Si primary, retirer les autres primaries
       if (dto.isPrimary && !link.isPrimary) {
         await manager.update(
           ProductSupplier,
@@ -506,9 +437,8 @@ export class SupplierService {
         );
       }
 
-      // Track price history
+      // Tracking du prix
       if (dto.purchasePrice && dto.purchasePrice !== Number(link.purchasePrice)) {
-        // Update price tracking
         if (!link.lowestPrice || dto.purchasePrice < Number(link.lowestPrice)) {
           link.lowestPrice = dto.purchasePrice;
           link.lowestPriceDate = new Date();
@@ -521,14 +451,13 @@ export class SupplierService {
       }
 
       Object.assign(link, dto);
-      link.updatedById = storeUserId ?? null!;
-
+      link.updatedById = storeUserId as number;
       return manager.save(ProductSupplier, link);
     });
   }
 
   /**
-   * Get suppliers for a product
+   * Obtenir les fournisseurs d'un produit
    */
   async getProductSuppliers(storeId: number, productId: number): Promise<ProductSupplier[]> {
     return this.productSupplierRepo.find({
@@ -539,7 +468,7 @@ export class SupplierService {
   }
 
   /**
-   * Remove product-supplier link
+   * Supprimer un lien produit-fournisseur
    */
   async removeProductSupplierLink(storeId: number, linkId: number): Promise<void> {
     const link = await this.productSupplierRepo.findOne({
@@ -555,110 +484,5 @@ export class SupplierService {
 
     await this.productSupplierRepo.remove(link);
     this.logger.log(`Removed product-supplier link ${linkId}`, this.ctx);
-  }
-
-  // ═══════════════════════════════════════════════════════════════
-  // SUPPLIER MANAGEMENT
-  // ═══════════════════════════════════════════════════════════════
-
-  /**
-   * Remove supplier link from store
-   */
-  async unlinkSupplierFromStore(storeId: number, supplierId: number): Promise<void> {
-    const link = await this.storeLinkRepo.findOne({
-      where: { storeId, supplierId },
-    });
-
-    if (!link) {
-      throw new NotFoundException({
-        code: 'LINK_NOT_FOUND',
-        message: "Ce fournisseur n'est pas lié à votre boutique",
-      });
-    }
-
-    await this.dataSource.transaction(async (manager) => {
-      // Remove all product-supplier links for this supplier in this store
-      await manager.delete(ProductSupplier, { storeId, supplierId });
-
-      // Remove the store-supplier link
-      await manager.remove(StoreSupplierLink, link);
-
-      // Update supplier stats
-      await manager.decrement(Supplier, { id: supplierId }, 'totalStoresServed', 1);
-    });
-
-    this.logger.log(`Unlinked supplier ${supplierId} from store ${storeId}`, this.ctx);
-  }
-
-  /**
-   * Rate a supplier
-   */
-  async rateSupplier(
-    storeId: number,
-    supplierId: number,
-    rating: number,
-    review?: string,
-  ): Promise<StoreSupplierLink> {
-    if (rating < 1 || rating > 5) {
-      throw new BadRequestException({
-        code: 'INVALID_RATING',
-        message: 'La note doit être entre 1 et 5',
-      });
-    }
-
-    const link = await this.storeLinkRepo.findOne({
-      where: { storeId, supplierId },
-    });
-
-    if (!link) {
-      throw new NotFoundException({
-        code: 'LINK_NOT_FOUND',
-        message: "Ce fournisseur n'est pas lié à votre boutique",
-      });
-    }
-
-    // Update link rating
-    link.storeRating = rating;
-    link.storeReview = review ?? undefined!;
-    await this.storeLinkRepo.save(link);
-
-    // Update supplier average rating
-    const avgResult = await this.storeLinkRepo
-      .createQueryBuilder('link')
-      .select('AVG(link.storeRating)', 'avg')
-      .addSelect('COUNT(link.storeRating)', 'count')
-      .where('link.supplierId = :supplierId', { supplierId })
-      .andWhere('link.storeRating IS NOT NULL')
-      .getRawOne();
-
-    await this.supplierRepo.update(supplierId, {
-      averageRating: parseFloat(avgResult.avg) || 0,
-      totalRatings: parseInt(avgResult.count) || 0,
-    });
-
-    this.logger.log(`Store ${storeId} rated supplier ${supplierId}: ${rating}/5`, this.ctx);
-
-    return link;
-  }
-
-  // ═══════════════════════════════════════════════════════════════
-  // PRIVATE METHODS
-  // ═══════════════════════════════════════════════════════════════
-
-  private async sendSupplierInvitation(supplier: Supplier): Promise<void> {
-    const token = crypto.randomBytes(32).toString('hex');
-
-    await this.supplierRepo.update(supplier.id, {
-      invitationToken: token,
-      invitationSentAt: new Date(),
-    });
-
-    // TODO: Implement actual email sending
-    this.logger.log(`Invitation sent to supplier ${supplier.id}`, this.ctx);
-  }
-
-  private async sendWelcomeEmail(supplier: Supplier): Promise<void> {
-    // TODO: Implement actual email sending
-    this.logger.log(`Welcome email sent to supplier ${supplier.id}`, this.ctx);
   }
 }

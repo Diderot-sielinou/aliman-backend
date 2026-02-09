@@ -10,46 +10,83 @@ import {
   Min,
   MaxLength,
   IsInt,
-  ValidateNested,
+  IsPhoneNumber,
+  Max,
 } from 'class-validator';
-import { PaymentTerms } from 'src/entities';
+import { PreferredContactMethod, PaymentTerms } from 'src/entities';
 
+/**
+ * ═══════════════════════════════════════════════════════════════
+ * SUPPLIER DTOs - SIMPLIFIED (ADDRESS BOOK MODEL)
+ * ═══════════════════════════════════════════════════════════════
+ *
+ * Changements principaux :
+ * - ❌ Supprimé : RegisterSupplierDto (plus de self-registration)
+ * - ❌ Supprimé : username, password, verificationStatus
+ * - ✅ Simplifié : CreateSupplierDto (juste infos de contact)
+ * - ✅ Ajouté : preferredContactMethod, whatsappNumber
+ */
 
 // ═══════════════════════════════════════════════════════════════
-// CREATE SUPPLIER DTOs
+// CREATE SUPPLIER DTO
 // ═══════════════════════════════════════════════════════════════
 
 /**
- * DTO for creating a linked-only supplier (added by store)
+ * DTO pour créer un nouveau fournisseur (Carnet d'adresses)
+ *
+ * Usage :
+ * POST /api/stores/:storeId/suppliers
+ *
+ * Le gérant remplit juste les infos de contact comme pour un contact téléphonique
  */
-export class CreateLinkedSupplierDto {
+export class CreateSupplierDto {
+  // ═══════════════════════════════════════════════════════════════
+  // BASIC INFORMATION (Requis)
+  // ═══════════════════════════════════════════════════════════════
+
   @IsString()
   @MaxLength(255)
-  businessName: string;
+  businessName: string; // Ex: "Ets KOFFI Épicerie"
 
   @IsOptional()
   @IsString()
   @MaxLength(255)
-  tradingName?: string;
+  tradingName?: string; // Ex: "Chez KOFFI" (nom courant)
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(100)
+  contactPerson?: string; // Ex: "M. Jean KOFFI"
+
+  // ═══════════════════════════════════════════════════════════════
+  // CONTACT INFORMATION (Au moins 1 requis)
+  // ═══════════════════════════════════════════════════════════════
+
+  @IsString()
+  @MaxLength(30)
+  phone: string; // Téléphone principal (REQUIS)
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(30)
+  alternatePhone?: string; // Téléphone secondaire
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(30)
+  whatsappNumber?: string; // Numéro WhatsApp (peut être différent)
 
   @IsOptional()
   @IsEmail()
-  email?: string;
+  email?: string; // Email (optionnel pour MVP)
 
   @IsOptional()
-  @IsString()
-  @MaxLength(30)
-  phone?: string;
+  @IsEnum(PreferredContactMethod)
+  preferredContactMethod?: PreferredContactMethod; // Par défaut: WhatsApp
 
-  @IsOptional()
-  @IsString()
-  @MaxLength(30)
-  alternatePhone?: string;
-
-  @IsOptional()
-  @IsString()
-  @MaxLength(255)
-  whatsappNumber?: string;
+  // ═══════════════════════════════════════════════════════════════
+  // LOCATION (Optionnel)
+  // ═══════════════════════════════════════════════════════════════
 
   @IsOptional()
   @IsString()
@@ -59,137 +96,85 @@ export class CreateLinkedSupplierDto {
   @IsOptional()
   @IsString()
   @MaxLength(100)
-  neighborhood?: string;
+  neighborhood?: string; // Quartier
 
   @IsOptional()
   @IsString()
   detailedAddress?: string;
 
-  @IsOptional()
-  @IsArray()
-  @IsString({ each: true })
-  categories?: string[];
+  // ═══════════════════════════════════════════════════════════════
+  // BUSINESS INFORMATION (Optionnel)
+  // ═══════════════════════════════════════════════════════════════
 
   @IsOptional()
   @IsArray()
   @IsString({ each: true })
-  deliveryZones?: string[];
+  categories?: string[]; // Ex: ["Épicerie", "Produits laitiers"]
+
+  @IsOptional()
+  @IsArray()
+  @IsString({ each: true })
+  deliveryZones?: string[]; // Ex: ["Yaoundé", "Douala"]
 
   @IsOptional()
   @IsNumber()
   @Min(0)
   @Type(() => Number)
-  minimumOrderAmount?: number;
+  minimumOrderAmount?: number; // Montant minimum
 
   @IsOptional()
   @IsEnum(PaymentTerms)
-  defaultPaymentTerms?: PaymentTerms;
+  defaultPaymentTerms?: PaymentTerms; // Conditions de paiement
+
+  @IsOptional()
+  @IsInt()
+  @Type(() => Number)
+  customPaymentDays?: number; // Si PaymentTerms = CUSTOM
 
   @IsOptional()
   @IsNumber()
   @Min(0)
   @Type(() => Number)
-  defaultDeliveryCost?: number;
+  defaultDeliveryCost?: number; // Frais de livraison
 
   @IsOptional()
   @IsInt()
   @Min(1)
   @Type(() => Number)
-  defaultLeadTimeDays?: number;
+  defaultLeadTimeDays?: number; // Délai de livraison (jours)
+
+  // ═══════════════════════════════════════════════════════════════
+  // NOTES & TAGS (Optionnel)
+  // ═══════════════════════════════════════════════════════════════
 
   @IsOptional()
   @IsString()
-  notes?: string;
+  notes?: string; // Notes privées
+
+  @IsOptional()
+  @IsArray()
+  @IsString({ each: true })
+  tags?: string[]; // Ex: ["Fiable", "Livraison rapide"]
 
   @IsOptional()
   @IsBoolean()
-  sendInvitation?: boolean;
-}
-
-/**
- * DTO for supplier self-registration
- */
-export class RegisterSupplierDto {
-  @IsString()
-  @MaxLength(255)
-  businessName: string;
-
-  @IsOptional()
-  @IsString()
-  @MaxLength(255)
-  tradingName?: string;
-
-  @IsEmail()
-  email: string;
-
-  @IsString()
-  @MaxLength(30)
-  phone: string;
-
-  @IsString()
-  @MaxLength(100)
-  username: string;
-
-  @IsString()
-  @MaxLength(100)
-  password: string;
-
-  @IsOptional()
-  @IsString()
-  @MaxLength(100)
-  rccm?: string;
-
-  @IsOptional()
-  @IsString()
-  @MaxLength(50)
-  nif?: string;
-
-  @IsOptional()
-  @IsString()
-  @MaxLength(100)
-  country?: string;
-
-  @IsOptional()
-  @IsString()
-  @MaxLength(100)
-  region?: string;
-
-  @IsString()
-  @MaxLength(100)
-  city: string;
-
-  @IsOptional()
-  @IsString()
-  @MaxLength(100)
-  neighborhood?: string;
-
-  @IsOptional()
-  @IsString()
-  detailedAddress?: string;
-
-  @IsArray()
-  @IsString({ each: true })
-  categories: string[];
-
-  @IsArray()
-  @IsString({ each: true })
-  deliveryZones: string[];
+  isFavorite?: boolean; // Marquer comme favori
 
   @IsOptional()
   @IsNumber()
-  @Min(0)
-  @Type(() => Number)
-  minimumOrderAmount?: number;
-
-  @IsOptional()
-  @IsEnum(PaymentTerms)
-  defaultPaymentTerms?: PaymentTerms;
+  freeDeliveryThreshold?: number; // ✅ AJOUTÉ
 }
 
 // ═══════════════════════════════════════════════════════════════
-// UPDATE SUPPLIER DTOs
+// UPDATE SUPPLIER DTO
 // ═══════════════════════════════════════════════════════════════
 
+/**
+ * DTO pour mettre à jour un fournisseur
+ *
+ * Usage :
+ * PUT /api/stores/:storeId/suppliers/:supplierId
+ */
 export class UpdateSupplierDto {
   @IsOptional()
   @IsString()
@@ -202,8 +187,9 @@ export class UpdateSupplierDto {
   tradingName?: string;
 
   @IsOptional()
-  @IsEmail()
-  email?: string;
+  @IsString()
+  @MaxLength(100)
+  contactPerson?: string;
 
   @IsOptional()
   @IsString()
@@ -217,23 +203,20 @@ export class UpdateSupplierDto {
 
   @IsOptional()
   @IsString()
-  @MaxLength(255)
-  website?: string;
-
-  @IsOptional()
-  @IsString()
-  @MaxLength(255)
+  @MaxLength(30)
   whatsappNumber?: string;
 
   @IsOptional()
-  @IsString()
-  @MaxLength(100)
-  country?: string;
+  @IsBoolean()
+  whatsappVerified?: boolean; // Mise à jour automatique après premier envoi
 
   @IsOptional()
-  @IsString()
-  @MaxLength(100)
-  region?: string;
+  @IsEmail()
+  email?: string;
+
+  @IsOptional()
+  @IsEnum(PreferredContactMethod)
+  preferredContactMethod?: PreferredContactMethod;
 
   @IsOptional()
   @IsString()
@@ -271,6 +254,7 @@ export class UpdateSupplierDto {
 
   @IsOptional()
   @IsInt()
+  @Type(() => Number)
   customPaymentDays?: number;
 
   @IsOptional()
@@ -280,153 +264,145 @@ export class UpdateSupplierDto {
   defaultDeliveryCost?: number;
 
   @IsOptional()
-  @IsNumber()
-  @Min(0)
-  @Type(() => Number)
-  freeDeliveryThreshold?: number;
-
-  @IsOptional()
   @IsInt()
   @Min(1)
   @Type(() => Number)
   defaultLeadTimeDays?: number;
 
   @IsOptional()
-  @IsBoolean()
-  isActive?: boolean;
-}
-
-// ═══════════════════════════════════════════════════════════════
-// STORE-SUPPLIER LINK DTOs
-// ═══════════════════════════════════════════════════════════════
-
-export class LinkSupplierToStoreDto {
-  @IsInt()
-  @Type(() => Number)
-  supplierId: number;
-
-  @IsOptional()
   @IsString()
-  customPaymentTerms?: string;
-
-  @IsOptional()
-  @IsNumber()
-  @Min(0)
-  @Type(() => Number)
-  discountPercent?: number;
-
-  @IsOptional()
-  @IsNumber()
-  @Min(0)
-  @Type(() => Number)
-  customMinimumOrderAmount?: number;
-
-  @IsOptional()
-  @IsNumber()
-  @Min(0)
-  @Type(() => Number)
-  customDeliveryCost?: number;
-
-  @IsOptional()
-  @IsBoolean()
-  isPrimarySupplier?: boolean;
-
-  @IsOptional()
-  @IsInt()
-  @Min(1)
-  @Type(() => Number)
-  priority?: number;
-
-  @IsOptional()
-  @IsString()
-  privateNotes?: string;
+  notes?: string;
 
   @IsOptional()
   @IsArray()
   @IsString({ each: true })
   tags?: string[];
+
+  @IsOptional()
+  @IsBoolean()
+  isFavorite?: boolean;
+
+  @IsOptional()
+  @IsBoolean()
+  isActive?: boolean; // Archiver le fournisseur
 }
 
-export class UpdateStoreLinkDto {
+// ═══════════════════════════════════════════════════════════════
+// RATING DTO
+// ═══════════════════════════════════════════════════════════════
+
+/**
+ * DTO pour noter un fournisseur
+ *
+ * Usage :
+ * POST /api/stores/:storeId/suppliers/:supplierId/rate
+ */
+export class RateSupplierDto {
+  @IsNumber()
+  @Min(1)
+  @Max(5)
+  @Type(() => Number)
+  rating: number; // Note de 1 à 5
+
   @IsOptional()
   @IsString()
-  customPaymentTerms?: string;
+  review?: string; // Commentaire optionnel
+}
 
-  @IsOptional()
-  @IsNumber()
-  @Min(0)
-  @Type(() => Number)
-  discountPercent?: number;
+// ═══════════════════════════════════════════════════════════════
+// QUERY DTOs
+// ═══════════════════════════════════════════════════════════════
 
-  @IsOptional()
-  @IsNumber()
-  @Min(0)
-  @Type(() => Number)
-  customMinimumOrderAmount?: number;
-
-  @IsOptional()
-  @IsNumber()
-  @Min(0)
-  @Type(() => Number)
-  customDeliveryCost?: number;
-
-  @IsOptional()
-  @IsNumber()
-  @Min(0)
-  @Type(() => Number)
-  customFreeDeliveryThreshold?: number;
-
+/**
+ * DTO pour lister les fournisseurs
+ *
+ * Usage :
+ * GET /api/stores/:storeId/suppliers?page=1&limit=20&search=koffi&category=Épicerie
+ */
+export class ListSuppliersQueryDto {
   @IsOptional()
   @IsInt()
+  @Min(1)
   @Type(() => Number)
-  customLeadTimeDays?: number;
-
-  @IsOptional()
-  @IsBoolean()
-  autoReorderEnabled?: boolean;
-
-  @IsOptional()
-  @IsBoolean()
-  shareInventoryData?: boolean;
-
-  @IsOptional()
-  @IsBoolean()
-  isPrimarySupplier?: boolean;
+  page?: number;
 
   @IsOptional()
   @IsInt()
   @Min(1)
   @Type(() => Number)
-  priority?: number;
+  limit?: number;
 
   @IsOptional()
   @IsString()
-  @MaxLength(100)
-  primaryContactName?: string;
+  search?: string; // Recherche par nom, téléphone
 
   @IsOptional()
   @IsString()
-  @MaxLength(30)
-  primaryContactPhone?: string;
-
-  @IsOptional()
-  @IsEmail()
-  primaryContactEmail?: string;
+  category?: string; // Filtrer par catégorie
 
   @IsOptional()
   @IsString()
-  privateNotes?: string;
+  city?: string; // Filtrer par ville
+
+  @IsOptional()
+  @IsBoolean()
+  @Type(() => Boolean)
+  isActive?: boolean; // Actifs seulement
+
+  @IsOptional()
+  @IsBoolean()
+  @Type(() => Boolean)
+  isFavorite?: boolean; // Favoris seulement
+
+  @IsOptional()
+  @IsString()
+  sortBy?: string; // Ex: "businessName", "totalOrders", "lastOrderDate"
+
+  @IsOptional()
+  @IsString()
+  sortOrder?: 'ASC' | 'DESC';
+
+  @IsOptional()
+  @IsEnum(PreferredContactMethod)
+  preferredContactMethod?: PreferredContactMethod; // ✅ AJOUTÉ
+}
+
+/**
+ * DTO pour rechercher des fournisseurs
+ *
+ * Usage :
+ * GET /api/stores/:storeId/suppliers/search?query=épicerie&city=Yaoundé
+ */
+export class SearchSuppliersDto {
+  @IsString()
+  query: string; // Recherche par nom
+
+  @IsOptional()
+  @IsString()
+  city?: string;
 
   @IsOptional()
   @IsArray()
   @IsString({ each: true })
-  tags?: string[];
+  categories?: string[];
+
+  @IsOptional()
+  @IsInt()
+  @Min(1)
+  @Type(() => Number)
+  limit?: number;
 }
 
 // ═══════════════════════════════════════════════════════════════
-// PRODUCT-SUPPLIER LINK DTOs
+// PRODUCT-SUPPLIER LINK DTOs (Inchangé)
 // ═══════════════════════════════════════════════════════════════
 
+/**
+ * DTO pour lier un produit à un fournisseur
+ *
+ * Usage :
+ * POST /api/stores/:storeId/product-suppliers
+ */
 export class LinkProductToSupplierDto {
   @IsInt()
   @Type(() => Number)
@@ -439,57 +415,57 @@ export class LinkProductToSupplierDto {
   @IsNumber()
   @Min(0)
   @Type(() => Number)
-  purchasePrice: number;
+  purchasePrice: number; // Prix d'achat
 
   @IsOptional()
   @IsInt()
   @Min(1)
   @Type(() => Number)
-  minimumOrderQuantity?: number;
+  minimumOrderQuantity?: number; // Qté minimum
 
   @IsOptional()
   @IsInt()
   @Min(1)
   @Type(() => Number)
-  leadTimeDays?: number;
+  leadTimeDays?: number; // Délai de livraison
 
   @IsOptional()
   @IsBoolean()
-  isPrimary?: boolean;
+  isPrimary?: boolean; // Fournisseur principal
 
   @IsOptional()
   @IsInt()
   @Min(1)
   @Type(() => Number)
-  priority?: number;
+  priority?: number; // Priorité
 
   @IsOptional()
   @IsString()
   @MaxLength(100)
-  supplierSku?: string;
+  supplierSku?: string; // Référence fournisseur
 
   @IsOptional()
   @IsString()
   @MaxLength(255)
-  supplierProductName?: string;
-
-  @IsOptional()
-  @IsNumber()
-  @Min(0)
-  @Type(() => Number)
-  bulkDiscountPercent?: number;
-
-  @IsOptional()
-  @IsInt()
-  @Min(1)
-  @Type(() => Number)
-  bulkDiscountThreshold?: number;
+  supplierProductName?: string; // Nom chez le fournisseur
 
   @IsOptional()
   @IsString()
   notes?: string;
+
+    
+  @IsOptional()
+  @IsNumber()
+  bulkDiscountPercent?: number;  // ✅ AJOUTÉ
+  
+  @IsOptional()
+  @IsInt()
+  bulkDiscountThreshold?: number;  // ✅ AJOUTÉ
 }
 
+/**
+ * DTO pour mettre à jour un lien produit-fournisseur
+ */
 export class UpdateProductSupplierLinkDto {
   @IsOptional()
   @IsNumber()
@@ -525,11 +501,11 @@ export class UpdateProductSupplierLinkDto {
 
   @IsOptional()
   @IsBoolean()
-  isAvailable?: boolean;
+  isAvailable?: boolean; // Dispo chez le fournisseur
 
   @IsOptional()
   @IsString()
-  unavailabilityReason?: string;
+  unavailabilityReason?: string; // Raison si non dispo
 
   @IsOptional()
   @IsString()
@@ -537,86 +513,13 @@ export class UpdateProductSupplierLinkDto {
   supplierSku?: string;
 
   @IsOptional()
-  @IsNumber()
-  @Min(0)
-  @Type(() => Number)
-  bulkDiscountPercent?: number;
-
-  @IsOptional()
-  @IsInt()
-  @Min(1)
-  @Type(() => Number)
-  bulkDiscountThreshold?: number;
-
-  @IsOptional()
   @IsString()
   notes?: string;
 }
 
-// ═══════════════════════════════════════════════════════════════
-// QUERY DTOs
-// ═══════════════════════════════════════════════════════════════
-
-export class ListSuppliersQueryDto {
-  @IsOptional()
-  @IsInt()
-  @Min(1)
-  @Type(() => Number)
-  page?: number;
-
-  @IsOptional()
-  @IsInt()
-  @Min(1)
-  @Type(() => Number)
-  limit?: number;
-
-  @IsOptional()
-  @IsString()
-  search?: string;
-
-  @IsOptional()
-  @IsString()
-  category?: string;
-
-  @IsOptional()
-  @IsString()
-  city?: string;
-
-  @IsOptional()
-  @IsBoolean()
-  @Type(() => Boolean)
-  isActive?: boolean;
-
-  @IsOptional()
-  @IsBoolean()
-  @Type(() => Boolean)
-  hasAccount?: boolean;
-
-  @IsOptional()
-  @IsString()
-  sortBy?: string;
-
-  @IsOptional()
-  @IsString()
-  sortOrder?: 'ASC' | 'DESC';
-}
-
-export class SearchSuppliersDto {
-  @IsString()
-  query: string;
-
-  @IsOptional()
-  @IsString()
-  city?: string;
-
-  @IsOptional()
-  @IsArray()
-  @IsString({ each: true })
-  categories?: string[];
-
-  @IsOptional()
-  @IsInt()
-  @Min(1)
-  @Type(() => Number)
-  limit?: number;
-}
+// Helper function
+// function Max(value: number): PropertyDecorator {
+//   return function (target: any, propertyKey: string | symbol) {
+//     // Implementation would be in class-validator
+//   };
+// }

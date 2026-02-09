@@ -19,7 +19,6 @@ import {
   OrderItemReason,
 } from '../../entities/purchase-order-item.entity';
 import { Supplier } from '../../entities/supplier.entity';
-import { StoreSupplierLink, LinkStatus } from '../../entities/store-supplier-link.entity';
 import { ProductSupplier } from '../../entities/product-supplier.entity';
 import { Product } from '../../entities/product.entity';
 import {
@@ -30,24 +29,24 @@ import {
 
 import { RequestContextService } from '../../common/context/request-context/request-context.service';
 import { MyLoggerService } from '../../my-logger/my-logger.service';
-import { EmailService } from '../../common/email/email.service';
+import { AuditLogService, AuditAction, AuditSeverity } from '../../common/audit/audit-log.service';
 
 import {
   CreatePurchaseOrderDto,
   UpdatePurchaseOrderDto,
   AddOrderItemsDto,
-  ConfirmOrderDto,
-  UpdateTransportInfoDto,
-  MarkInTransitDto,
   ReceiveOrderDto,
   RecordPaymentDto,
   CancelOrderDto,
   ListPurchaseOrdersQueryDto,
+  RecordSupplierResponseDto,
 } from './dto/purchase-order.dto';
+import { WhatsAppService } from 'src/common/WHATSAPP/whatsapp.service';
 
 @Injectable()
 export class PurchaseOrderService {
   private readonly ctx = PurchaseOrderService.name;
+  private readonly auditLog: AuditLogService;
 
   constructor(
     @InjectRepository(PurchaseOrder)
@@ -56,8 +55,6 @@ export class PurchaseOrderService {
     private readonly itemRepo: Repository<PurchaseOrderItem>,
     @InjectRepository(Supplier)
     private readonly supplierRepo: Repository<Supplier>,
-    @InjectRepository(StoreSupplierLink)
-    private readonly storeLinkRepo: Repository<StoreSupplierLink>,
     @InjectRepository(ProductSupplier)
     private readonly productSupplierRepo: Repository<ProductSupplier>,
     @InjectRepository(Product)
@@ -67,7 +64,7 @@ export class PurchaseOrderService {
     private readonly dataSource: DataSource,
     private readonly requestContext: RequestContextService,
     private readonly logger: MyLoggerService,
-    private readonly emailService: EmailService,
+    private readonly whatsappService: WhatsAppService,
   ) {}
 
   // ═══════════════════════════════════════════════════════════════
@@ -75,7 +72,7 @@ export class PurchaseOrderService {
   // ═══════════════════════════════════════════════════════════════
 
   /**
-   * Create a new purchase order
+   * Créer un nouveau bon de commande
    */
   async createOrder(storeId: number, dto: CreatePurchaseOrderDto): Promise<PurchaseOrder> {
     const { storeUserId } = this.requestContext.getContext();
@@ -85,26 +82,23 @@ export class PurchaseOrderService {
       this.ctx,
     );
 
-    // Verify supplier is linked to store
-    const supplierLink = await this.storeLinkRepo.findOne({
-      where: { storeId, supplierId: dto.supplierId, status: LinkStatus.ACTIVE },
-      relations: ['supplier'],
+    // Vérifier que le fournisseur existe et appartient à ce store
+    const supplier = await this.supplierRepo.findOne({
+      where: { id: dto.supplierId, storeId, isActive: true },
     });
 
-    if (!supplierLink) {
+    if (!supplier) {
       throw new BadRequestException({
-        code: 'SUPPLIER_NOT_LINKED',
-        message: "Ce fournisseur n'est pas lié à votre boutique",
+        code: 'SUPPLIER_NOT_FOUND',
+        message: "Ce fournisseur n'existe pas dans votre boutique",
       });
     }
 
-    const supplier = supplierLink.supplier;
-
     return this.dataSource.transaction(async (manager) => {
-      // Generate order number
+      // Générer numéro de commande
       const orderNumber = await this.generateOrderNumber(storeId, manager);
 
-      // Create order
+      // Créer la commande
       const order = manager.create(PurchaseOrder, {
         orderNumber,
         orderType: dto.orderType || PurchaseOrderType.MANUAL,
@@ -118,20 +112,19 @@ export class PurchaseOrderService {
         deliveryAddress: dto.deliveryAddress,
         deliveryInstructions: dto.deliveryInstructions,
         paymentMethod: dto.paymentMethod,
-        paymentTerms:
-          dto.paymentTerms || supplierLink.customPaymentTerms || supplier.defaultPaymentTerms,
+        paymentTerms: dto.paymentTerms || supplier.defaultPaymentTerms,
         storeNotes: dto.storeNotes,
         urgencyLevel: dto.urgencyLevel || 'normal',
         createdById: storeUserId ?? null,
         currency: 'XAF',
-      } as any); // ✅ Cast temporaire
+      } as any);
 
-      // Process items
+      // Traiter les articles
       let subtotal = 0;
       const orderItems: PurchaseOrderItem[] = [];
 
       for (const itemDto of dto.items) {
-        // Get product
+        // Récupérer le produit
         const product = await manager.findOne(Product, {
           where: { id: itemDto.productId, storeId },
         });
@@ -143,7 +136,7 @@ export class PurchaseOrderService {
           });
         }
 
-        // Get product-supplier link for pricing
+        // Obtenir le prix depuis ProductSupplier ou utiliser celui fourni
         let unitPrice = itemDto.unitPrice;
         if (!unitPrice) {
           const productSupplier = await manager.findOne(ProductSupplier, {
@@ -183,46 +176,68 @@ export class PurchaseOrderService {
         orderItems.push(orderItem);
       }
 
-      // Calculate totals
+      // Calculer les totaux
       order.subtotal = subtotal;
-      order.deliveryCost = supplierLink.customDeliveryCost ?? supplier.defaultDeliveryCost ?? 0;
+      order.deliveryCost = supplier.defaultDeliveryCost ?? 0;
 
-      // Check for free delivery threshold
-      const freeDeliveryThreshold =
-        supplierLink.customFreeDeliveryThreshold ?? supplier.freeDeliveryThreshold;
+      // Vérifier seuil de livraison gratuite
+      const freeDeliveryThreshold = supplier.freeDeliveryThreshold;
       if (freeDeliveryThreshold && subtotal >= freeDeliveryThreshold) {
         order.deliveryCost = 0;
       }
 
-      // Apply discount
-      if (supplierLink.discountPercent) {
-        order.discountPercent = Number(supplierLink.discountPercent);
+      // Appliquer remise (si défini au niveau supplier)
+      if (supplier.defaultDiscountPercent) {
+        order.discountPercent = Number(supplier.defaultDiscountPercent);
         order.discountAmount = subtotal * (order.discountPercent / 100);
       }
 
       order.totalAmount = subtotal + Number(order.deliveryCost) - Number(order.discountAmount || 0);
 
-      // Save order
+      // Sauvegarder la commande
       const savedOrder = await manager.save(PurchaseOrder, order);
 
-      // Save items with order reference
+      // Sauvegarder les articles
       for (const item of orderItems) {
         item.purchaseOrderId = savedOrder.id;
       }
       await manager.save(PurchaseOrderItem, orderItems);
 
-      // If sending immediately, notify supplier
+      // Si envoi immédiat, marquer comme envoyée
       if (dto.sendImmediately && storeUserId) {
         savedOrder.sentAt = new Date();
         savedOrder.sentById = storeUserId;
         await manager.save(PurchaseOrder, savedOrder);
-        await this.notifySupplierNewOrder(savedOrder, supplier);
       }
 
       this.logger.log(`Purchase order ${orderNumber} created successfully`, this.ctx);
 
-      // Load items for response
+      // Charger les items pour la réponse
       savedOrder.items = orderItems;
+
+      // Audit log
+      await this.auditLog.log({
+        action: AuditAction.PURCHASE_ORDER_CREATED,
+        entityType: 'PurchaseOrder',
+        entityId: savedOrder.id,
+        description: `Commande ${savedOrder.orderNumber} créée pour ${supplier.businessName}`,
+        newValues: {
+          orderNumber: savedOrder.orderNumber,
+          supplier: supplier.businessName,
+          totalAmount: savedOrder.totalAmount,
+          currency: savedOrder.currency,
+          itemCount: orderItems.length,
+          status: savedOrder.status,
+        },
+        metadata: {
+          storeId,
+          supplierId: supplier.id,
+          orderType: dto.orderType,
+          sendImmediately: dto.sendImmediately,
+        },
+        severity: AuditSeverity.INFO,
+      });
+
       return savedOrder;
     });
   }
@@ -232,7 +247,7 @@ export class PurchaseOrderService {
   // ═══════════════════════════════════════════════════════════════
 
   /**
-   * Get orders for a store
+   * Obtenir les commandes d'une boutique
    */
   async getStoreOrders(storeId: number, query: ListPurchaseOrdersQueryDto) {
     const page = query.page || 1;
@@ -267,7 +282,7 @@ export class PurchaseOrderService {
       });
     }
 
-    // Sorting
+    // Tri
     const sortField = query.sortBy || 'order.createdAt';
     const sortOrder = query.sortOrder || 'DESC';
     qb.orderBy(sortField, sortOrder);
@@ -286,7 +301,7 @@ export class PurchaseOrderService {
   }
 
   /**
-   * Get order by ID
+   * Obtenir une commande par ID
    */
   async getOrderById(storeId: number, orderId: number): Promise<PurchaseOrder> {
     const order = await this.orderRepo.findOne({
@@ -309,7 +324,7 @@ export class PurchaseOrderService {
   // ═══════════════════════════════════════════════════════════════
 
   /**
-   * Update order details (only if draft or pending)
+   * Mettre à jour une commande (draft ou pending uniquement)
    */
   async updateOrder(
     storeId: number,
@@ -336,7 +351,7 @@ export class PurchaseOrderService {
   }
 
   /**
-   * Send order to supplier
+   * Envoyer la commande au fournisseur
    */
   async sendOrder(storeId: number, orderId: number): Promise<PurchaseOrder> {
     const { storeUserId } = this.requestContext.getContext();
@@ -364,8 +379,28 @@ export class PurchaseOrderService {
 
     const savedOrder = await this.orderRepo.save(order);
 
-    // Notify supplier
-    await this.notifySupplierNewOrder(savedOrder, order.supplier);
+    // Audit log
+    await this.auditLog.log({
+      action: AuditAction.PURCHASE_ORDER_SENT,
+      entityType: 'PurchaseOrder',
+      entityId: orderId,
+      description: `Commande ${order.orderNumber} envoyée au fournisseur ${order.supplierName}`,
+      oldValues: {
+        status: PurchaseOrderStatus.DRAFT,
+        sentAt: null,
+      },
+      newValues: {
+        status: PurchaseOrderStatus.PENDING,
+        sentAt: new Date(),
+        sentById: storeUserId,
+      },
+      metadata: {
+        storeId,
+        supplierId: order.supplierId,
+        orderNumber: order.orderNumber,
+      },
+      severity: AuditSeverity.INFO,
+    });
 
     this.logger.log(`Order ${order.orderNumber} sent to supplier`, this.ctx);
 
@@ -373,7 +408,7 @@ export class PurchaseOrderService {
   }
 
   /**
-   * Cancel order
+   * Annuler une commande
    */
   async cancelOrder(storeId: number, orderId: number, dto: CancelOrderDto): Promise<PurchaseOrder> {
     const { storeUserId } = this.requestContext.getContext();
@@ -402,10 +437,30 @@ export class PurchaseOrderService {
 
     const savedOrder = await this.orderRepo.save(order);
 
-    // Notify supplier if order was already sent
-    if (order.sentAt) {
-      await this.notifySupplierOrderCancelled(savedOrder);
-    }
+    // Audit log
+    await this.auditLog.log({
+      action: AuditAction.PURCHASE_ORDER_CANCELLED,
+      entityType: 'PurchaseOrder',
+      entityId: orderId,
+      description: `Commande ${order.orderNumber} annulée : ${dto.reason}`,
+      oldValues: {
+        status: order.status,
+        cancelledAt: null,
+      },
+      newValues: {
+        status: PurchaseOrderStatus.CANCELLED,
+        cancelledAt: new Date(),
+        cancelledById: storeUserId,
+        cancellationReason: dto.reason,
+      },
+      metadata: {
+        storeId,
+        supplierId: order.supplierId,
+        orderNumber: order.orderNumber,
+        reason: dto.reason,
+      },
+      severity: AuditSeverity.WARNING,
+    });
 
     this.logger.log(`Order ${order.orderNumber} cancelled`, this.ctx);
 
@@ -413,122 +468,257 @@ export class PurchaseOrderService {
   }
 
   // ═══════════════════════════════════════════════════════════════
-  // SUPPLIER ACTIONS
+  // ✅ NOUVELLES MÉTHODES - WHATSAPP
   // ═══════════════════════════════════════════════════════════════
 
   /**
-   * Supplier confirms an order
+   * Envoyer un bon de commande via WhatsApp
+   * 
+   * Génère un lien WhatsApp avec le message de commande pré-rempli.
+   * Le frontend affiche un bouton "Envoyer via WhatsApp" qui ouvre ce lien.
    */
-  async confirmOrder(orderId: number, dto: ConfirmOrderDto): Promise<PurchaseOrder> {
+  async sendPurchaseOrderViaWhatsApp(
+    storeId: number,
+    purchaseOrderId: number,
+  ): Promise<{
+    whatsappLink: string;
+    mobileLink: string;
+    desktopLink: string;
+    success: boolean;
+  }> {
+    this.logger.log(
+      `Generating WhatsApp link for PO ${purchaseOrderId}`,
+      'PurchaseOrderService',
+    );
+
+    // 1. Récupérer la commande avec relations
     const order = await this.orderRepo.findOne({
-      where: { id: orderId },
-      relations: ['items'],
+      where: { id: purchaseOrderId, storeId },
+      relations: ['supplier', 'items', 'items.product'],
     });
 
     if (!order) {
       throw new NotFoundException({
-        code: 'ORDER_NOT_FOUND',
-        message: 'Commande introuvable',
+        code: 'PURCHASE_ORDER_NOT_FOUND',
+        message: `Bon de commande ${purchaseOrderId} introuvable`,
       });
     }
 
-    if (order.status !== PurchaseOrderStatus.PENDING) {
+    const supplier = order.supplier;
+
+    // 2. Vérifier numéro WhatsApp
+    const whatsappNumber = supplier.whatsappNumber || supplier.phone;
+    
+    if (!whatsappNumber) {
       throw new BadRequestException({
-        code: 'INVALID_ORDER_STATUS',
-        message: 'Cette commande ne peut pas être confirmée',
+        code: 'NO_WHATSAPP_NUMBER',
+        message: `Le fournisseur "${supplier.businessName}" n'a pas de numéro WhatsApp configuré`,
+        hint: 'Ajoutez un numéro dans les informations du fournisseur',
       });
     }
 
-    order.status = PurchaseOrderStatus.CONFIRMED;
-    order.confirmedAt = new Date();
-    order.statusUpdatedAt = new Date();
+    // 3. Générer le lien WhatsApp
+    const result = this.whatsappService.generatePurchaseOrderLink(
+      supplier.businessName,
+      whatsappNumber,
+      order.orderNumber,
+      Number(order.totalAmount),
+      order.currency || 'FCFA',
+      // pdfUrl: undefined,  // TODO: Ajouter URL PDF si généré
+    );
 
-    // ✅ Vérifier avant d'assigner
-    if (dto.supplierNotes) {
-      order.supplierNotes = dto.supplierNotes;
-    }
-
-    if (dto.estimatedDeliveryDate) {
-      order.expectedDeliveryDate = new Date(dto.estimatedDeliveryDate);
-    }
-
-    const savedOrder = await this.orderRepo.save(order);
-
-    // Notify store
-    await this.notifyStoreOrderConfirmed(savedOrder);
-
-    this.logger.log(`Order ${order.orderNumber} confirmed by supplier`, this.ctx);
-
-    return savedOrder;
-  }
-
-  /**
-   * Supplier updates transport info
-   */
-  async updateTransportInfo(orderId: number, dto: UpdateTransportInfoDto): Promise<PurchaseOrder> {
-    const order = await this.orderRepo.findOne({ where: { id: orderId } });
-
-    if (!order) {
-      throw new NotFoundException({
-        code: 'ORDER_NOT_FOUND',
-        message: 'Commande introuvable',
+    if (!result.success) {
+      throw new BadRequestException({
+        code: 'WHATSAPP_LINK_GENERATION_FAILED',
+        message: 'Impossible de générer le lien WhatsApp',
+        details: {
+          phone: whatsappNumber,
+          cleanedPhone: result.cleanPhoneNumber,
+        },
       });
     }
 
-    Object.assign(order, {
-      courierName: dto.courierName,
-      courierPhone: dto.courierPhone,
-      vehicleType: dto.vehicleType,
-      vehiclePlate: dto.vehiclePlate,
-      estimatedDepartureTime: dto.estimatedDepartureTime
-        ? new Date(dto.estimatedDepartureTime)
-        : order.estimatedDepartureTime,
-      estimatedArrivalTime: dto.estimatedArrivalTime
-        ? new Date(dto.estimatedArrivalTime)
-        : order.estimatedArrivalTime,
-      trackingNotes: dto.trackingNotes,
+    // 4. Mettre à jour la commande
+    await this.orderRepo.update(purchaseOrderId, {
+      whatsappLink: result.whatsappLink,
+      sentViaWhatsappAt: new Date(),
     });
 
-    return this.orderRepo.save(order);
+    // 5. Marquer fournisseur comme WhatsApp vérifié
+    if (!supplier.whatsappVerified) {
+      await this.supplierRepo.update(supplier.id, {
+        whatsappVerified: true,
+      });
+      this.logger.log(
+        `Supplier ${supplier.id} marked as WhatsApp verified`,
+        'PurchaseOrderService',
+      );
+    }
+
+    // 6. Obtenir les liens mobile et desktop
+    const bothLinks = this.whatsappService.getBothLinks({
+      phoneNumber: whatsappNumber,
+      message: `Bon de commande ${order.orderNumber}`,
+    });
+
+    this.logger.log(
+      `WhatsApp link generated for PO ${order.orderNumber}`,
+      'PurchaseOrderService',
+    );
+
+    return {
+      whatsappLink: result.whatsappLink,
+      mobileLink: bothLinks.mobile,
+      desktopLink: bothLinks.desktop,
+      success: true,
+    };
   }
 
   /**
-   * Supplier marks order as in transit
+   * Enregistrer la réponse du fournisseur
+   * 
+   * Après avoir reçu une réponse du fournisseur (par WhatsApp, Email, Phone),
+   * le gérant enregistre la réponse dans l'application.
    */
-  async markInTransit(orderId: number, dto: MarkInTransitDto): Promise<PurchaseOrder> {
-    const order = await this.orderRepo.findOne({ where: { id: orderId } });
+  async recordSupplierResponse(
+    storeId: number,
+    purchaseOrderId: number,
+    dto: RecordSupplierResponseDto,
+  ): Promise<PurchaseOrder> {
+    this.logger.log(
+      `Recording supplier response for PO ${purchaseOrderId}`,
+      'PurchaseOrderService',
+    );
+
+    const order = await this.orderRepo.findOne({
+      where: { id: purchaseOrderId, storeId },
+    });
 
     if (!order) {
       throw new NotFoundException({
-        code: 'ORDER_NOT_FOUND',
-        message: 'Commande introuvable',
+        code: 'PURCHASE_ORDER_NOT_FOUND',
+        message: `Bon de commande ${purchaseOrderId} introuvable`,
       });
     }
 
-    if (![PurchaseOrderStatus.CONFIRMED, PurchaseOrderStatus.PREPARING].includes(order.status)) {
-      throw new BadRequestException({
-        code: 'INVALID_ORDER_STATUS',
-        message: 'Cette commande ne peut pas être marquée en transit',
-      });
+    // Mettre à jour les informations de réponse
+    order.supplierResponseMethod = dto.responseMethod;
+    order.supplierRespondedAt = new Date();
+    order.supplierResponseNotes = dto.notes;
+
+    // Changer le statut si fourni
+    if (dto.newStatus) {
+      order.status = dto.newStatus as any;
+      order.statusUpdatedAt = new Date();
     }
 
-    order.status = PurchaseOrderStatus.IN_TRANSIT;
-    order.actualDepartureTime = new Date();
-    order.statusUpdatedAt = new Date();
+    await this.orderRepo.save(order);
 
-    if (dto.courierName) order.courierName = dto.courierName;
-    if (dto.courierPhone) order.courierPhone = dto.courierPhone;
-    if (dto.estimatedArrivalTime) order.estimatedArrivalTime = new Date(dto.estimatedArrivalTime);
-    if (dto.trackingNotes) order.trackingNotes = dto.trackingNotes;
+    this.logger.log(
+      `Supplier response recorded: ${dto.responseMethod} - ${order.orderNumber}`,
+      'PurchaseOrderService',
+    );
 
-    const savedOrder = await this.orderRepo.save(order);
+    return order;
+  }
 
-    // Notify store
-    await this.notifyStoreOrderInTransit(savedOrder);
+  /**
+   * Envoyer un rappel au fournisseur (si commande en retard)
+   */
+  async sendReminder(
+    storeId: number,
+    purchaseOrderId: number,
+  ): Promise<{
+    whatsappLink: string;
+    success: boolean;
+  }> {
+    const order = await this.orderRepo.findOne({
+      where: { id: purchaseOrderId, storeId },
+      relations: ['supplier'],
+    });
 
-    this.logger.log(`Order ${order.orderNumber} marked as in transit`, this.ctx);
+    if (!order) {
+      throw new NotFoundException('Bon de commande introuvable');
+    }
 
-    return savedOrder;
+    const supplier = order.supplier;
+    const whatsappNumber = supplier.whatsappNumber || supplier.phone;
+
+    if (!whatsappNumber) {
+      throw new BadRequestException('Pas de numéro WhatsApp configuré');
+    }
+
+    // Calculer jours de retard
+    const expectedDate = order.expectedDeliveryDate;
+    const today = new Date();
+    const daysOverdue = Math.floor(
+      (today.getTime() - expectedDate.getTime()) / (1000 * 60 * 60 * 24),
+    );
+
+    const result = this.whatsappService.generateOrderReminderLink(
+      whatsappNumber,
+      supplier.businessName,
+      order.orderNumber,
+      daysOverdue > 0 ? daysOverdue : 0,
+    );
+
+    this.logger.log(
+      `Reminder link generated for PO ${order.orderNumber}`,
+      'PurchaseOrderService',
+    );
+
+    return {
+      whatsappLink: result.whatsappLink,
+      success: result.success,
+    };
+  }
+
+  /**
+   * Confirmer la réception et envoyer message au fournisseur
+   */
+  async sendDeliveryConfirmation(
+    storeId: number,
+    purchaseOrderId: number,
+  ): Promise<{
+    whatsappLink: string;
+    success: boolean;
+  }> {
+    const order = await this.orderRepo.findOne({
+      where: { id: purchaseOrderId, storeId },
+      relations: ['supplier'],
+    });
+
+    if (!order) {
+      throw new NotFoundException('Bon de commande introuvable');
+    }
+
+    const supplier = order.supplier;
+    const whatsappNumber = supplier.whatsappNumber || supplier.phone;
+
+    if (!whatsappNumber) {
+      throw new BadRequestException('Pas de numéro WhatsApp configuré');
+    }
+
+    const result = this.whatsappService.generateDeliveryConfirmationLink(
+      whatsappNumber,
+      supplier.businessName,
+      order.orderNumber,
+    );
+
+    // Mettre à jour le statut
+    await this.orderRepo.update(purchaseOrderId, {
+      status: PurchaseOrderStatus.COMPLETED as any,
+    });
+
+    this.logger.log(
+      `Delivery confirmation sent for PO ${order.orderNumber}`,
+      'PurchaseOrderService',
+    );
+
+    return {
+      whatsappLink: result.whatsappLink,
+      success: result.success,
+    };
   }
 
   // ═══════════════════════════════════════════════════════════════
@@ -536,7 +726,7 @@ export class PurchaseOrderService {
   // ═══════════════════════════════════════════════════════════════
 
   /**
-   * Receive and verify order items
+   * Réceptionner et vérifier les articles d'une commande
    */
   async receiveOrder(
     storeId: number,
@@ -568,12 +758,12 @@ export class PurchaseOrderService {
       let hasDiscrepancies = false;
       let allReceived = true;
 
-      // Process each item
+      // Traiter chaque article
       for (const itemDto of dto.items) {
         const item = order.items.find((i) => i.id === itemDto.itemId);
         if (!item) continue;
 
-        // Update item reception
+        // Mettre à jour réception
         item.quantityReceived = itemDto.quantityReceived;
         item.quantityAccepted =
           itemDto.quantityReceived -
@@ -590,7 +780,7 @@ export class PurchaseOrderService {
         item.receptionPhotos = itemDto.photos as string[];
         item.receivedAt = new Date();
 
-        // Determine reception status
+        // Déterminer statut de réception
         if (itemDto.quantityReceived === 0) {
           item.receptionStatus = ItemReceptionStatus.NOT_RECEIVED;
           allReceived = false;
@@ -607,9 +797,8 @@ export class PurchaseOrderService {
 
         await manager.save(PurchaseOrderItem, item);
 
-        // Update product stock if item accepted
+        // Mettre à jour le stock si articles acceptés
         if (item.quantityAccepted > 0 && item.productId) {
-          // ✅ Récupérer le produit pour avoir previousStock
           const product = await manager.findOne(Product, {
             where: { id: item.productId },
           });
@@ -618,10 +807,9 @@ export class PurchaseOrderService {
             const previousStock = product.quantityInStock;
             const newStock = previousStock + item.quantityAccepted;
 
-            // Mettre à jour le stock
             await manager.update(Product, { id: item.productId }, { quantityInStock: newStock });
 
-            // Create inventory movement
+            // Créer mouvement inventaire
             const movement = manager.create(InventoryMovement, {
               storeId,
               productId: item.productId,
@@ -646,11 +834,10 @@ export class PurchaseOrderService {
         }
       }
 
-      // Update order status
+      // Mettre à jour statut commande
       order.status = allReceived ? PurchaseOrderStatus.COMPLETED : PurchaseOrderStatus.PARTIAL;
       order.receivedAt = new Date();
 
-      // ✅ Vérifier storeUserId avant d'assigner
       if (storeUserId) {
         order.receivedById = storeUserId;
       }
@@ -664,10 +851,43 @@ export class PurchaseOrderService {
 
       const savedOrder = await manager.save(PurchaseOrder, order);
 
-      // Update supplier statistics
+      // Mettre à jour stats fournisseur
       await this.updateSupplierStats(order.storeId, order.supplierId, order, manager);
 
       this.logger.log(`Order ${order.orderNumber} received`, this.ctx);
+
+      // Audit log
+      const totalReceived = dto.items.reduce((sum, i) => sum + i.quantityReceived, 0);
+      const totalOrdered = order.items.reduce((sum, i) => sum + i.quantityOrdered, 0);
+
+      await this.auditLog.log({
+        action: AuditAction.PURCHASE_ORDER_RECEIVED,
+        entityType: 'PurchaseOrder',
+        entityId: orderId,
+        description: `Commande ${order.orderNumber} réceptionnée (${totalReceived}/${totalOrdered} articles)`,
+        oldValues: {
+          status: order.status,
+          receivedAt: null,
+        },
+        newValues: {
+          status: allReceived ? PurchaseOrderStatus.COMPLETED : PurchaseOrderStatus.PARTIAL,
+          receivedAt: new Date(),
+          receivedById: storeUserId,
+          receivedByName: dto.receivedByName,
+          hasDiscrepancies,
+        },
+        metadata: {
+          storeId,
+          supplierId: order.supplierId,
+          orderNumber: order.orderNumber,
+          totalReceived,
+          totalOrdered,
+          completionRate: ((totalReceived / totalOrdered) * 100).toFixed(1) + '%',
+          hasDiscrepancies,
+          receptionCondition: dto.receptionCondition,
+        },
+        severity: hasDiscrepancies ? AuditSeverity.WARNING : AuditSeverity.INFO,
+      });
 
       return savedOrder;
     });
@@ -678,7 +898,7 @@ export class PurchaseOrderService {
   // ═══════════════════════════════════════════════════════════════
 
   /**
-   * Record a payment for an order
+   * Enregistrer un paiement pour une commande
    */
   async recordPayment(
     storeId: number,
@@ -697,14 +917,136 @@ export class PurchaseOrderService {
       order.paymentReference = dto.paymentReference;
     }
 
-    // Update payment status
+    // Mettre à jour statut paiement
     if (order.amountPaid >= order.totalAmount) {
       order.paymentStatus = PaymentStatus.PAID;
     } else if (order.amountPaid > 0) {
       order.paymentStatus = PaymentStatus.PARTIAL;
     }
 
-    return this.orderRepo.save(order);
+    const updatedOrder = await this.orderRepo.save(order);
+
+    // Audit log
+    await this.auditLog.log({
+      action: AuditAction.PURCHASE_ORDER_PAYMENT,
+      entityType: 'PurchaseOrder',
+      entityId: orderId,
+      description: `Paiement enregistré pour commande ${order.orderNumber} : ${dto.amount} ${order.currency}`,
+      oldValues: {
+        amountPaid: Number(order.amountPaid || 0),
+        paymentStatus: order.paymentStatus,
+      },
+      newValues: {
+        amountPaid: Number(order.amountPaid || 0) + dto.amount,
+        paymentStatus: updatedOrder.paymentStatus,
+        lastPaymentDate: new Date(),
+      },
+      metadata: {
+        storeId,
+        supplierId: order.supplierId,
+        orderNumber: order.orderNumber,
+        paymentAmount: dto.amount,
+        paymentMethod: dto.paymentMethod,
+        paymentReference: dto.paymentReference,
+        totalAmount: order.totalAmount,
+        remainingBalance: updatedOrder.remainingBalance,
+      },
+      severity: AuditSeverity.INFO,
+    });
+
+    return updatedOrder;
+  }
+
+  // ═══════════════════════════════════════════════════════════════
+  // STATISTICS & ANALYTICS
+  // ═══════════════════════════════════════════════════════════════
+
+  /**
+   * Obtenir les statistiques de commandes
+   */
+  async getOrderStats(storeId: number, dateFrom?: string, dateTo?: string) {
+    const startDate = dateFrom
+      ? new Date(dateFrom)
+      : new Date(new Date().setDate(new Date().getDate() - 30));
+    const endDate = dateTo ? new Date(dateTo) : new Date();
+
+    // Total par statut
+    const statusCounts = await this.orderRepo
+      .createQueryBuilder('order')
+      .select('order.status', 'status')
+      .addSelect('COUNT(*)', 'count')
+      .addSelect('SUM(order.totalAmount)', 'totalAmount')
+      .where('order.storeId = :storeId', { storeId })
+      .andWhere('order.createdAt BETWEEN :startDate AND :endDate', { startDate, endDate })
+      .groupBy('order.status')
+      .getRawMany();
+
+    // Dépenses par fournisseur
+    const supplierSpending = await this.orderRepo
+      .createQueryBuilder('order')
+      .select('order.supplierId', 'supplierId')
+      .addSelect('order.supplierName', 'supplierName')
+      .addSelect('COUNT(*)', 'orderCount')
+      .addSelect('SUM(order.totalAmount)', 'totalSpent')
+      .where('order.storeId = :storeId', { storeId })
+      .andWhere('order.createdAt BETWEEN :startDate AND :endDate', { startDate, endDate })
+      .andWhere('order.status NOT IN (:...excludedStatuses)', {
+        excludedStatuses: [PurchaseOrderStatus.CANCELLED, PurchaseOrderStatus.DRAFT],
+      })
+      .groupBy('order.supplierId')
+      .addGroupBy('order.supplierName')
+      .orderBy('SUM(order.totalAmount)', 'DESC')
+      .limit(10)
+      .getRawMany();
+
+    // Commandes en attente
+    const pendingOrders = await this.orderRepo.count({
+      where: {
+        storeId,
+        status: In([
+          PurchaseOrderStatus.PENDING,
+          PurchaseOrderStatus.CONFIRMED,
+          PurchaseOrderStatus.PREPARING,
+          PurchaseOrderStatus.IN_TRANSIT,
+        ]),
+      },
+    });
+
+    // Paiements en retard
+    const overduePayments = await this.orderRepo
+      .createQueryBuilder('order')
+      .select('COUNT(*)', 'count')
+      .addSelect('SUM(order.totalAmount - COALESCE(order.amountPaid, 0))', 'totalOverdue')
+      .where('order.storeId = :storeId', { storeId })
+      .andWhere('order.paymentStatus != :paidStatus', { paidStatus: PaymentStatus.PAID })
+      .andWhere('order.paymentDueDate < :now', { now: new Date() })
+      .getRawOne();
+
+    // Tendance mensuelle
+    const monthlyTrend = await this.orderRepo
+      .createQueryBuilder('order')
+      .select("TO_CHAR(order.createdAt, 'YYYY-MM')", 'month')
+      .addSelect('COUNT(*)', 'orderCount')
+      .addSelect('SUM(order.totalAmount)', 'totalAmount')
+      .where('order.storeId = :storeId', { storeId })
+      .andWhere('order.createdAt >= :sixMonthsAgo', {
+        sixMonthsAgo: new Date(new Date().setMonth(new Date().getMonth() - 6)),
+      })
+      .groupBy("TO_CHAR(order.createdAt, 'YYYY-MM')")
+      .orderBy("TO_CHAR(order.createdAt, 'YYYY-MM')", 'ASC')
+      .getRawMany();
+
+    return {
+      statusCounts,
+      supplierSpending,
+      pendingOrders,
+      overduePayments: {
+        count: parseInt(overduePayments?.count || '0'),
+        totalAmount: parseFloat(overduePayments?.totalOverdue || '0'),
+      },
+      monthlyTrend,
+      period: { startDate, endDate },
+    };
   }
 
   // ═══════════════════════════════════════════════════════════════
@@ -743,181 +1085,17 @@ export class PurchaseOrderService {
     order: PurchaseOrder,
     manager: any,
   ): Promise<void> {
-    // Update StoreSupplierLink stats
-    await manager.increment(StoreSupplierLink, { storeId, supplierId }, 'totalOrders', 1);
-
-    await manager
-      .createQueryBuilder()
-      .update(StoreSupplierLink)
-      .set({
-        totalSpent: () => `"totalSpent" + ${order.totalAmount}`,
-        lastOrderDate: new Date(),
-      })
-      .where('storeId = :storeId AND supplierId = :supplierId', { storeId, supplierId })
-      .execute();
-
-    // Update Supplier stats
+    // Mettre à jour les stats du fournisseur
     await manager.increment(Supplier, { id: supplierId }, 'totalOrders', 1);
+    
     await manager
       .createQueryBuilder()
       .update(Supplier)
       .set({
         totalRevenue: () => `"totalRevenue" + ${order.totalAmount}`,
+        lastOrderDate: new Date(),
       })
       .where('id = :id', { id: supplierId })
       .execute();
-  }
-
-  private async notifySupplierNewOrder(order: PurchaseOrder, supplier: Supplier): Promise<void> {
-    // TODO: Implement email/SMS notification
-    this.logger.log(
-      `Notification sent to supplier ${supplier.id} for new order ${order.orderNumber}`,
-      this.ctx,
-    );
-  }
-
-  private async notifySupplierOrderCancelled(order: PurchaseOrder): Promise<void> {
-    this.logger.log(
-      `Notification sent to supplier for cancelled order ${order.orderNumber}`,
-      this.ctx,
-    );
-  }
-
-  private async notifyStoreOrderConfirmed(order: PurchaseOrder): Promise<void> {
-    this.logger.log(
-      `Notification sent to store for confirmed order ${order.orderNumber}`,
-      this.ctx,
-    );
-  }
-
-  private async notifyStoreOrderInTransit(order: PurchaseOrder): Promise<void> {
-    this.logger.log(
-      `Notification sent to store for order ${order.orderNumber} in transit`,
-      this.ctx,
-    );
-  }
-
-  // ═══════════════════════════════════════════════════════════════
-  // ADDITIONAL SUPPLIER ACTIONS
-  // ═══════════════════════════════════════════════════════════════
-
-  /**
-   * Supplier marks order as preparing
-   */
-  async markPreparing(orderId: number): Promise<PurchaseOrder> {
-    const order = await this.orderRepo.findOne({ where: { id: orderId } });
-
-    if (!order) {
-      throw new NotFoundException({
-        code: 'ORDER_NOT_FOUND',
-        message: 'Commande introuvable',
-      });
-    }
-
-    if (order.status !== PurchaseOrderStatus.CONFIRMED) {
-      throw new BadRequestException({
-        code: 'INVALID_ORDER_STATUS',
-        message: 'Cette commande ne peut pas être marquée en préparation',
-      });
-    }
-
-    order.status = PurchaseOrderStatus.PREPARING;
-    order.statusUpdatedAt = new Date();
-
-    this.logger.log(`Order ${order.orderNumber} marked as preparing`, this.ctx);
-
-    return this.orderRepo.save(order);
-  }
-
-  // ═══════════════════════════════════════════════════════════════
-  // STATISTICS & ANALYTICS
-  // ═══════════════════════════════════════════════════════════════
-
-  /**
-   * Get order statistics for dashboard
-   */
-  async getOrderStats(storeId: number, dateFrom?: string, dateTo?: string) {
-    const startDate = dateFrom
-      ? new Date(dateFrom)
-      : new Date(new Date().setDate(new Date().getDate() - 30));
-    const endDate = dateTo ? new Date(dateTo) : new Date();
-
-    // Total orders by status
-    const statusCounts = await this.orderRepo
-      .createQueryBuilder('order')
-      .select('order.status', 'status')
-      .addSelect('COUNT(*)', 'count')
-      .addSelect('SUM(order.totalAmount)', 'totalAmount')
-      .where('order.storeId = :storeId', { storeId })
-      .andWhere('order.createdAt BETWEEN :startDate AND :endDate', { startDate, endDate })
-      .groupBy('order.status')
-      .getRawMany();
-
-    // Total spending by supplier
-    const supplierSpending = await this.orderRepo
-      .createQueryBuilder('order')
-      .select('order.supplierId', 'supplierId')
-      .addSelect('order.supplierName', 'supplierName')
-      .addSelect('COUNT(*)', 'orderCount')
-      .addSelect('SUM(order.totalAmount)', 'totalSpent')
-      .where('order.storeId = :storeId', { storeId })
-      .andWhere('order.createdAt BETWEEN :startDate AND :endDate', { startDate, endDate })
-      .andWhere('order.status NOT IN (:...excludedStatuses)', {
-        excludedStatuses: [PurchaseOrderStatus.CANCELLED, PurchaseOrderStatus.DRAFT],
-      })
-      .groupBy('order.supplierId')
-      .addGroupBy('order.supplierName')
-      .orderBy('SUM(order.totalAmount)', 'DESC')
-      .limit(10)
-      .getRawMany();
-
-    // Pending orders summary
-    const pendingOrders = await this.orderRepo.count({
-      where: {
-        storeId,
-        status: In([
-          PurchaseOrderStatus.PENDING,
-          PurchaseOrderStatus.CONFIRMED,
-          PurchaseOrderStatus.PREPARING,
-          PurchaseOrderStatus.IN_TRANSIT,
-        ]),
-      },
-    });
-
-    // Overdue payments
-    const overduePayments = await this.orderRepo
-      .createQueryBuilder('order')
-      .select('COUNT(*)', 'count')
-      .addSelect('SUM(order.totalAmount - COALESCE(order.amountPaid, 0))', 'totalOverdue')
-      .where('order.storeId = :storeId', { storeId })
-      .andWhere('order.paymentStatus != :paidStatus', { paidStatus: PaymentStatus.PAID })
-      .andWhere('order.paymentDueDate < :now', { now: new Date() })
-      .getRawOne();
-
-    // Monthly trend
-    const monthlyTrend = await this.orderRepo
-      .createQueryBuilder('order')
-      .select("TO_CHAR(order.createdAt, 'YYYY-MM')", 'month')
-      .addSelect('COUNT(*)', 'orderCount')
-      .addSelect('SUM(order.totalAmount)', 'totalAmount')
-      .where('order.storeId = :storeId', { storeId })
-      .andWhere('order.createdAt >= :sixMonthsAgo', {
-        sixMonthsAgo: new Date(new Date().setMonth(new Date().getMonth() - 6)),
-      })
-      .groupBy("TO_CHAR(order.createdAt, 'YYYY-MM')")
-      .orderBy("TO_CHAR(order.createdAt, 'YYYY-MM')", 'ASC')
-      .getRawMany();
-
-    return {
-      statusCounts,
-      supplierSpending,
-      pendingOrders,
-      overduePayments: {
-        count: parseInt(overduePayments?.count || '0'),
-        totalAmount: parseFloat(overduePayments?.totalOverdue || '0'),
-      },
-      monthlyTrend,
-      period: { startDate, endDate },
-    };
   }
 }

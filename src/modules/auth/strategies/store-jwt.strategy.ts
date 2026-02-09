@@ -26,6 +26,14 @@ export interface StoreJwtPayload {
   exp?: number;
 }
 
+/**
+ * Store JWT Strategy
+ * 
+ * Validates JWT tokens for store-level access.
+ * Extracts tokens from Authorization header OR cookies (fallback).
+ * 
+ * ✅ FIXED: Now reads cookies as well as Authorization header
+ */
 @Injectable()
 export class StoreJwtStrategy extends PassportStrategy(Strategy, 'store-jwt') {
   constructor(
@@ -43,17 +51,27 @@ export class StoreJwtStrategy extends PassportStrategy(Strategy, 'store-jwt') {
     super({
       jwtFromRequest: ExtractJwt.fromExtractors([
         (req: any) => {
-          // 2. Authorization header
-          const authHeader = req?.headers?.authorization;
-          // console.log(`hesder ⚠️⚠️⚠️⚠️⚠️⚠️⚠️extriare ${authHeader}`);
+          let token: string | null = null;
 
+          // ✅ PRIORITY 1: Authorization header (for cross-domain and explicit token passing)
+          const authHeader = req?.headers?.authorization;
           if (authHeader && authHeader.startsWith('Bearer ')) {
-            const headerToken = authHeader.slice(7);
-            console.log('Access token (header):', headerToken); // DEBUG
-            // console.log(`token ⚠️⚠️⚠️⚠️⚠️⚠️⚠️extriare ${headerToken}`);
-            return headerToken;
+            token = authHeader.slice(7);
+            console.log('[StoreJwtStrategy] ✅ Token extracted from Authorization header');
+            return token;
           }
 
+          // ✅ PRIORITY 2: Cookie (for same-domain, automatic by browser)
+          if (req?.cookies?.access_token) {
+            token = req.cookies.access_token;
+            console.log('[StoreJwtStrategy] ✅ Token extracted from cookie');
+            return token;
+          }
+
+          // ❌ No token found
+          console.warn(
+            '[StoreJwtStrategy] ❌ No JWT token found in Authorization header or cookie',
+          );
           return null;
         },
       ]),
@@ -63,12 +81,22 @@ export class StoreJwtStrategy extends PassportStrategy(Strategy, 'store-jwt') {
   }
 
   /**
-   * Valide le payload du JWT spécifique à la boutique.
-   * @param payload Le payload extrait du JWT.
-   * @returns Un objet représentant l'utilisateur validé dans le contexte de la boutique (payload pour req.user).
+   * Validates the JWT payload specific to store access.
+   * 
+   * Checks:
+   * 1. Payload contains required store fields (storeId, storeUserId, roleId, permissions)
+   * 2. StoreUser exists in database
+   * 3. StoreUser is associated with the userId in the token
+   * 4. StoreUser status is ACTIVE
+   * 
+   * @param payload The payload extracted from the JWT
+   * @returns The validated user object for req.user
+   * @throws UnauthorizedException if validation fails
    */
-
   async validate(payload: StoreJwtPayload): Promise<StoreJwtPayload> {
+    // ═══════════════════════════════════════════════════════════════
+    // 1. VALIDATE PAYLOAD STRUCTURE
+    // ═══════════════════════════════════════════════════════════════
     if (
       !payload.storeId ||
       !payload.storeUserId ||
@@ -76,41 +104,55 @@ export class StoreJwtStrategy extends PassportStrategy(Strategy, 'store-jwt') {
       !Array.isArray(payload.permissions)
     ) {
       throwHttpError(ErrorCode.UNAUTHORIZED, {
-        reason: 'Jeton d’accès boutique manquant ou incomplet.',
-        details: payload,
+        reason: 'Store access token is missing required fields.',
+        details: {
+          hasStoreId: !!payload.storeId,
+          hasStoreUserId: !!payload.storeUserId,
+          hasRoleId: !!payload.roleId,
+          hasPermissions: Array.isArray(payload.permissions),
+          payload,
+        },
       });
     }
 
-    // Validation de base : s'assurer que store_user_id existe et est lié à l'user_id global
+    // ═══════════════════════════════════════════════════════════════
+    // 2. VALIDATE STORE USER EXISTS
+    // ═══════════════════════════════════════════════════════════════
     const storeUser = await this.storeUsersRepository.findOne({
       where: { id: payload.storeUserId, user: { id: payload.userId } },
-      relations: ['user', 'store', 'role', 'role.permissions'], // Charger les relations nécessaires pour la validation et le payload
+      relations: ['user', 'store', 'role', 'role.permissions'],
     });
 
     if (!storeUser) {
       throwHttpError(ErrorCode.INVALID_CREDENTIALS, {
-        reason: "Jeton d'accès à la boutique invalide ou non associé à l'utilisateur.",
+        reason: 'Store access token is invalid or not associated with the user.',
         details: { storeUserId: payload.storeUserId, userId: payload.userId },
       });
     }
 
-    // Vérifier le statut de l'utilisateur dans la boutique
+    // ═══════════════════════════════════════════════════════════════
+    // 3. VALIDATE STORE USER STATUS
+    // ═══════════════════════════════════════════════════════════════
     if (storeUser.status !== StoreUserStatus.ACTIVE) {
       throwHttpError(ErrorCode.FORBIDDEN, {
-        reason: 'Votre accès à cette boutique est désactivé ou en attente.',
+        reason: 'Your access to this store has been disabled or is pending approval.',
         details: { storeUserId: storeUser.id, status: storeUser.status },
       });
     }
 
+    // ═══════════════════════════════════════════════════════════════
+    // 4. RETURN VALIDATED PAYLOAD
+    // ═══════════════════════════════════════════════════════════════
+    // Return fresh data from database (in case role/permissions changed)
     return {
       userId: payload.userId,
       email: storeUser.user.email,
       canCreateStore: storeUser.user.canCreateStore,
       storeUserId: payload.storeUserId,
       storeId: payload.storeId,
-      roleId: storeUser.role.id, // S'assurer que les données du rôle sont à jour
-      roleName: storeUser.role.name, // S'assurer que les données du rôle sont à jour
-      permissions: storeUser.role.permissions.map((permission: Permission) => permission.key), // S'assurer que les données du rôle sont à jour
+      roleId: storeUser.role.id,
+      roleName: storeUser.role.name,
+      permissions: storeUser.role.permissions.map((p: Permission) => p.key),
     };
   }
 }

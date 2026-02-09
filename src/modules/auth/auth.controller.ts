@@ -11,7 +11,6 @@ import {
   HttpCode,
   SerializeOptions,
   Patch,
-  // Query,
 } from '@nestjs/common';
 import { AuthService } from './auth.service';
 import { RegisterDto } from './dto/register.dto';
@@ -30,6 +29,9 @@ import { UserProfileDto } from './dto/user-profile.dto';
 import { plainToInstance } from 'class-transformer';
 import { UpdateUserDto } from './dto/update-user.dto';
 import { ChangePasswordDto } from './dto/change-password.dto';
+
+// ✅ AJOUT : Import pour rate limiting
+import { Throttle, SkipThrottle } from '@nestjs/throttler';
 
 // --- Interfaces pour la typage des payloads JWT et des requêtes ---
 
@@ -158,6 +160,7 @@ export class AuthController {
   // ===========================================================================
   @Post('register')
   @HttpCode(HttpStatus.CREATED)
+  @Throttle({ auth: { limit: 3, ttl: 3600000 } }) // ✅ 3 inscriptions par heure
   async register(@Body() registerDto: RegisterDto, @Res({ passthrough: true }) res: Response) {
     const user = await this.authService.registerLocal(registerDto);
     const { accessToken, refreshToken } = await this.authService.generateTokens(user);
@@ -185,12 +188,14 @@ export class AuthController {
   // GOOGLE OAUTH
   // ===========================================================================
   @Get('google')
+  @SkipThrottle() // ✅ Pas de rate limit sur OAuth redirect
   @UseGuards(AuthGuard('google'))
   async googleAuth() {
     // Initiates the Google OAuth flow
   }
 
   @Get('google/callback')
+  @SkipThrottle() // ✅ Pas de rate limit sur OAuth callback
   @UseGuards(AuthGuard('google'))
   async googleAuthCallback(
     @Req() req: GoogleAuthRequest,
@@ -223,6 +228,7 @@ export class AuthController {
   // ===========================================================================
   @Post('login')
   @HttpCode(HttpStatus.OK)
+  @Throttle({ auth: { limit: 5, ttl: 60000 } }) // ✅ 5 tentatives par minute
   @UseGuards(AuthGuard('local'))
   async login(@Req() req: LocalAuthRequest, @Res({ passthrough: true }) res: Response) {
     const user = req.user;
@@ -252,6 +258,7 @@ export class AuthController {
   @Get('my-stores')
   @UseGuards(JwtAuthGuard)
   @HttpCode(HttpStatus.OK)
+  @SkipThrottle() // ✅ Pas de rate limit sur cette route (lecture seule)
   async getMyStores(@Req() req: JwtAuthRequest) {
     const userId = req.user.userId;
     const stores = await this.authService.findUserStores(userId);
@@ -264,6 +271,7 @@ export class AuthController {
   @Post('select-store')
   @UseGuards(JwtAuthGuard)
   @HttpCode(HttpStatus.OK)
+  @Throttle({ default: { limit: 10, ttl: 60000 } }) // ✅ 10 sélections par minute
   async selectStore(
     @Req() req: JwtAuthRequest,
     @Body() selectStoreDto: SelectStoreDto,
@@ -292,6 +300,7 @@ export class AuthController {
   // ===========================================================================
   @Post('refresh')
   @HttpCode(HttpStatus.OK)
+  @Throttle({ default: { limit: 10, ttl: 60000 } }) // ✅ 10 refresh par minute
   async refresh(
     @Req() req: ExpressRequest,
     @Body() body: { refreshToken?: string },
@@ -326,6 +335,7 @@ export class AuthController {
   // ===========================================================================
   @Post('logout')
   @HttpCode(HttpStatus.OK)
+  @SkipThrottle() // ✅ Pas de rate limit sur logout
   async logout(
     @Req() req: ExpressRequest,
     @Body() body: { refreshToken?: string },
@@ -347,18 +357,21 @@ export class AuthController {
   // ===========================================================================
   @Get('user/me')
   @UseGuards(JwtAuthGuard)
+  @SkipThrottle() // ✅ Pas de rate limit sur lecture profil
   getProfile(@Req() req: JwtAuthRequest) {
     return req.user;
   }
 
   @Get('store/me')
   @UseGuards(StoreJwtGuard)
+  @SkipThrottle() // ✅ Pas de rate limit
   getStoreDashboard(@Req() req: StoreJwtAuthRequest) {
     return req.user;
   }
 
   @Get('profile/me')
   @UseGuards(JwtAuthGuard)
+  @SkipThrottle() // ✅ Pas de rate limit
   @SerializeOptions({
     groups: ['me'],
     excludeExtraneousValues: true,
@@ -371,12 +384,14 @@ export class AuthController {
 
   @Patch('profile')
   @UseGuards(JwtAuthGuard)
+  @Throttle({ default: { limit: 5, ttl: 60000 } }) // ✅ 5 mises à jour par minute
   async updateProfile(@Req() req: JwtAuthRequest, @Body() updateUserDto: Partial<UpdateUserDto>) {
     return await this.authService.update(req.user.userId, updateUserDto);
   }
 
   @Post('change-password')
   @UseGuards(JwtAuthGuard)
+  @Throttle({ auth: { limit: 3, ttl: 3600000 } }) // ✅ 3 changements par heure (sécurité)
   async changePassword(
     @Req() req: JwtAuthRequest,
     @Body() dto: ChangePasswordDto,

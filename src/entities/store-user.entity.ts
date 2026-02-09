@@ -39,6 +39,14 @@ export class StoreUser {
   @Index()
   user: User;
 
+  // ✅ AJOUTÉ : Email
+  @Column({ type: 'varchar', length: 255, nullable: true })
+  email: string;
+
+  // ✅ AJOUTÉ : Nom complet
+  @Column({ type: 'varchar', length: 255, nullable: true })
+  fullName: string;
+
   @Column()
   userId: number;
 

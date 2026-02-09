@@ -17,9 +17,7 @@ import {
   CreatePurchaseOrderDto,
   UpdatePurchaseOrderDto,
   AddOrderItemsDto,
-  ConfirmOrderDto,
   UpdateTransportInfoDto,
-  MarkInTransitDto,
   ReceiveOrderDto,
   RecordPaymentDto,
   CancelOrderDto,
@@ -162,56 +160,3 @@ export class StorePurchaseOrderController {
   }
 }
 
-// ═══════════════════════════════════════════════════════════════
-// SUPPLIER PORTAL ROUTES (for suppliers managing orders)
-// ═══════════════════════════════════════════════════════════════
-
-@Controller('supplier/purchase-orders')
-export class SupplierPurchaseOrderController {
-  constructor(private readonly purchaseOrderService: PurchaseOrderService) {}
-
-  /**
-   * Supplier confirms an order
-   * PUT /api/supplier/purchase-orders/:orderId/confirm
-   */
-  @Put(':orderId/confirm')
-  async confirmOrder(
-    @Param('orderId', ParseIntPipe) orderId: number,
-    @Body() dto: ConfirmOrderDto,
-  ) {
-    return this.purchaseOrderService.confirmOrder(orderId, dto);
-  }
-
-  /**
-   * Supplier updates transport info
-   * PUT /api/supplier/purchase-orders/:orderId/transport
-   */
-  @Put(':orderId/transport')
-  async updateTransportInfo(
-    @Param('orderId', ParseIntPipe) orderId: number,
-    @Body() dto: UpdateTransportInfoDto,
-  ) {
-    return this.purchaseOrderService.updateTransportInfo(orderId, dto);
-  }
-
-  /**
-   * Supplier marks order as in transit
-   * POST /api/supplier/purchase-orders/:orderId/dispatch
-   */
-  @Post(':orderId/dispatch')
-  async markInTransit(
-    @Param('orderId', ParseIntPipe) orderId: number,
-    @Body() dto: MarkInTransitDto,
-  ) {
-    return this.purchaseOrderService.markInTransit(orderId, dto);
-  }
-
-  /**
-   * Supplier marks order as preparing
-   * POST /api/supplier/purchase-orders/:orderId/preparing
-   */
-  @Post(':orderId/preparing')
-  async markPreparing(@Param('orderId', ParseIntPipe) orderId: number) {
-    return this.purchaseOrderService.markPreparing(orderId);
-  }
-}

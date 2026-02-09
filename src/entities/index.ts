@@ -25,7 +25,6 @@ export * from './cash-movement.entity';
 
 // Supplier Management (Enhanced)
 export * from './supplier.entity';
-export * from './store-supplier-link.entity';
 export * from './product-supplier.entity';
 
 // Purchase Orders

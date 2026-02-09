@@ -10,7 +10,7 @@ export class ImageValidationPipe implements PipeTransform {
 
     const allowedMimeTypes = ['image/jpeg', 'image/png', 'image/webp'];
     if (!allowedMimeTypes.includes(file.mimetype)) {
-      throw new BadRequestException('Type de fichier non autorisé');
+      throw new BadRequestException('Invalid file type. Only JPEG, PNG, and WEBP are allowed.');
     }
 
     const maxSizeInBytes = 5 * 1024 * 1024; // 5MB

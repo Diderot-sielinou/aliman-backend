@@ -17,6 +17,7 @@ import { CashRegister } from './cash-register.entity';
 import { Category } from './category.entity';
 import { Invitation } from './invitation.entity';
 import { User } from './User.entity';
+import { Supplier } from './supplier.entity';
 
 // Importations des entités pour les relations retirées ne sont plus nécessaires ici
 // import { Sale } from './sale.entity';
@@ -39,6 +40,7 @@ export class Store {
   @Index()
   name: string;
 
+  
   @Column({ type: 'text', nullable: true })
   description: string;
 
@@ -102,7 +104,14 @@ export class Store {
 
   @Column()
   ownerId: number;
-
+  
+  @OneToMany(() => Supplier, (supplier) => supplier.store)
+  suppliers: Supplier[];
+  
+  // ✅ AJOUTÉ : Getter pour storeName (alias)
+  get storeName(): string {
+    return this.name;
+  }
   // --- Relations retirées (Accéder via les services ou dépôts dédiés) ---
   // sales, expenses, cashRegisterSessions, auditLogs, inventoryMovements,
   // suppliers, supplierOrders, products, customerReturns, damagedOrExpiredReports,

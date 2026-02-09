@@ -13,6 +13,14 @@ export class AppConfigService {
     return this.config.get<number>('APP_PORT', 3000);
   }
 
+  get appName(): string {
+    return this.config.get<string>('appName', 'Alimana');
+  }
+
+  get defaultCountryCode(): string {
+    return this.config.get<string>('defaultCountryCode', '237');
+  }
+
   get nodeEnv(): string {
     return this.config.get<string>('NODE_ENV', 'development');
   }
@@ -122,7 +130,10 @@ export class AppConfigService {
   }
 
   get googleCallbackUrl(): string {
-    return this.config.get<string>('GOOGLE_CALLBACK_URL', 'http://localhost:3000/api/auth/google/callback');
+    return this.config.get<string>(
+      'GOOGLE_CALLBACK_URL',
+      'http://localhost:3000/api/auth/google/callback',
+    );
   }
 
   // ═══════════════════════════════════════════════════════════════
@@ -248,7 +259,7 @@ export class AppConfigService {
 
     // Parser les formats comme '15m', '1h', '7d', '900s'
     const match = duration.match(/^(\d+)([smhd])$/);
-    
+
     if (!match) {
       console.warn(`Invalid duration format: ${duration}, using 900s default`);
       return 900; // 15 minutes par défaut
@@ -258,10 +269,10 @@ export class AppConfigService {
     const unit = match[2];
 
     const multipliers: Record<string, number> = {
-      s: 1,        // secondes
-      m: 60,       // minutes
-      h: 3600,     // heures
-      d: 86400,    // jours
+      s: 1, // secondes
+      m: 60, // minutes
+      h: 3600, // heures
+      d: 86400, // jours
     };
 
     return value * (multipliers[unit] || 1);
@@ -294,12 +305,10 @@ export class AppConfigService {
       'JWT_SECRET',
     ];
 
-    const missing = criticalVars.filter(varName => !this.has(varName));
+    const missing = criticalVars.filter((varName) => !this.has(varName));
 
     if (missing.length > 0) {
-      throw new Error(
-        `Missing critical environment variables: ${missing.join(', ')}`
-      );
+      throw new Error(`Missing critical environment variables: ${missing.join(', ')}`);
     }
   }
 }

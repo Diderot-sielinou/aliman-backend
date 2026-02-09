@@ -14,11 +14,9 @@ import {
 } from '@nestjs/common';
 import { SupplierService } from './supplier.service';
 import {
-  CreateLinkedSupplierDto,
-  RegisterSupplierDto,
+  CreateSupplierDto,  // ✅ Renommé (plus de "Linked")
   UpdateSupplierDto,
-  LinkSupplierToStoreDto,
-  UpdateStoreLinkDto,
+  RateSupplierDto,  // ✅ Nouveau
   LinkProductToSupplierDto,
   UpdateProductSupplierLinkDto,
   ListSuppliersQueryDto,
@@ -30,16 +28,16 @@ import { PermissionKeys as Permissions } from '../auth/decorators/permissions.de
 import { StoreAccessGuard } from '../../common/guards/store-access.guard';
 
 // ═══════════════════════════════════════════════════════════════
-// STORE SUPPLIER MANAGEMENT ROUTES
+// SUPPLIER MANAGEMENT ROUTES (Simplifié - Modèle Carnet d'adresses)
 // ═══════════════════════════════════════════════════════════════
 
 @Controller('stores/:storeId/suppliers')
 @UseGuards(StoreJwtGuard, PermissionsGuard, StoreAccessGuard)
-export class StoreSupplierController {
+export class SupplierController {  // ✅ Renommé (plus de "Store" prefix)
   constructor(private readonly supplierService: SupplierService) {}
 
   /**
-   * Get all suppliers linked to the store
+   * Get all suppliers for the store
    * GET /api/stores/:storeId/suppliers
    */
   @Get()
@@ -52,19 +50,20 @@ export class StoreSupplierController {
   }
 
   /**
-   * Search for suppliers to link
+   * Search for suppliers (optionnel - si besoin de recherche globale)
    * GET /api/stores/:storeId/suppliers/search
    */
   @Get('search')
   @Permissions('suppliers:read')
   async searchSuppliers(
+    @Param('storeId', ParseIntPipe) storeId: number,
     @Query() query: SearchSuppliersDto,
   ) {
-    return this.supplierService.searchSuppliers(query);
+    return this.supplierService.searchSuppliers(storeId, query);
   }
 
   /**
-   * Get supplier details including products
+   * Get supplier details
    * GET /api/stores/:storeId/suppliers/:supplierId
    */
   @Get(':supplierId')
@@ -73,63 +72,37 @@ export class StoreSupplierController {
     @Param('storeId', ParseIntPipe) storeId: number,
     @Param('supplierId', ParseIntPipe) supplierId: number,
   ) {
-    return this.supplierService.getStoreSupplierDetail(storeId, supplierId);
+    return this.supplierService.getSupplierById(storeId, supplierId);
   }
 
   /**
-   * Create a new linked supplier
+   * Create a new supplier (Carnet d'adresses)
    * POST /api/stores/:storeId/suppliers
    */
   @Post()
   @Permissions('suppliers:create')
   async createSupplier(
     @Param('storeId', ParseIntPipe) storeId: number,
-    @Body() dto: CreateLinkedSupplierDto,
+    @Body() dto: CreateSupplierDto,  // ✅ DTO simplifié
   ) {
-    return this.supplierService.createLinkedSupplier(storeId, dto);
+    return this.supplierService.createSupplier(storeId, dto);
   }
 
-  /**
-   * Link an existing supplier to the store
-   * POST /api/stores/:storeId/suppliers/link
-   */
-  @Post('link')
-  @Permissions('suppliers:create')
-  async linkSupplier(
-    @Param('storeId', ParseIntPipe) storeId: number,
-    @Body() dto: LinkSupplierToStoreDto,
-  ) {
-    return this.supplierService.createLinkedSupplier(storeId, {
-      businessName: '', // Will be fetched from existing supplier
-      ...dto,
-    } as any); // Type cast needed due to partial DTO
-  }
+  // ❌ SUPPRIMÉ : POST /link (plus de liaison de fournisseur existant)
+  // ❌ SUPPRIMÉ : PUT /:supplierId/link (plus de StoreSupplierLink)
 
   /**
-   * Update supplier link settings
-   * PUT /api/stores/:storeId/suppliers/:supplierId/link
-   */
-  @Put(':supplierId/link')
-  @Permissions('suppliers:update')
-  async updateSupplierLink(
-    @Param('storeId', ParseIntPipe) storeId: number,
-    @Param('supplierId', ParseIntPipe) supplierId: number,
-    @Body() dto: UpdateStoreLinkDto,
-  ) {
-    return this.supplierService.updateStoreLink(storeId, supplierId, dto);
-  }
-
-  /**
-   * Update supplier info (if store created it)
+   * Update supplier info
    * PUT /api/stores/:storeId/suppliers/:supplierId
    */
   @Put(':supplierId')
   @Permissions('suppliers:update')
   async updateSupplier(
+    @Param('storeId', ParseIntPipe) storeId: number,
     @Param('supplierId', ParseIntPipe) supplierId: number,
     @Body() dto: UpdateSupplierDto,
   ) {
-    return this.supplierService.updateSupplier(supplierId, dto);
+    return this.supplierService.updateSupplier(storeId, supplierId, dto);
   }
 
   /**
@@ -141,33 +114,33 @@ export class StoreSupplierController {
   async rateSupplier(
     @Param('storeId', ParseIntPipe) storeId: number,
     @Param('supplierId', ParseIntPipe) supplierId: number,
-    @Body() body: { rating: number; review?: string },
+    @Body() dto: RateSupplierDto,
   ) {
     return this.supplierService.rateSupplier(
       storeId,
       supplierId,
-      body.rating,
-      body.review,
+      dto.rating,
+      dto.review,
     );
   }
 
   /**
-   * Unlink a supplier from the store
+   * Archive/Delete a supplier
    * DELETE /api/stores/:storeId/suppliers/:supplierId
    */
   @Delete(':supplierId')
   @Permissions('suppliers:delete')
   @HttpCode(HttpStatus.NO_CONTENT)
-  async unlinkSupplier(
+  async deleteSupplier(
     @Param('storeId', ParseIntPipe) storeId: number,
     @Param('supplierId', ParseIntPipe) supplierId: number,
   ) {
-    await this.supplierService.unlinkSupplierFromStore(storeId, supplierId);
+    await this.supplierService.deleteSupplier(storeId, supplierId);
   }
 }
 
 // ═══════════════════════════════════════════════════════════════
-// PRODUCT-SUPPLIER LINKING ROUTES
+// PRODUCT-SUPPLIER LINKING ROUTES (Inchangé)
 // ═══════════════════════════════════════════════════════════════
 
 @Controller('stores/:storeId/product-suppliers')
@@ -231,42 +204,12 @@ export class ProductSupplierController {
 }
 
 // ═══════════════════════════════════════════════════════════════
-// PUBLIC SUPPLIER REGISTRATION
+// ❌ SUPPRIMÉ COMPLÈTEMENT : PUBLIC SUPPLIER REGISTRATION
 // ═══════════════════════════════════════════════════════════════
 
-@Controller('suppliers')
-export class PublicSupplierController {
-  constructor(private readonly supplierService: SupplierService) {}
-
-  /**
-   * Register as a new supplier (public endpoint)
-   * POST /api/suppliers/register
-   */
-  @Post('register')
-  async registerSupplier(@Body() dto: RegisterSupplierDto) {
-    return this.supplierService.registerSupplier(dto);
-  }
-
-  /**
-   * Get supplier public profile
-   * GET /api/suppliers/:supplierId/public
-   */
-  @Get(':supplierId/public')
-  async getSupplierPublicProfile(
-    @Param('supplierId', ParseIntPipe) supplierId: number,
-  ) {
-    const supplier = await this.supplierService.getSupplierById(supplierId);
-    // Return only public fields
-    return {
-      id: supplier.id,
-      businessName: supplier.businessName,
-      tradingName: supplier.tradingName,
-      city: supplier.city,
-      categories: supplier.categories,
-      deliveryZones: supplier.deliveryZones,
-      averageRating: supplier.averageRating,
-      totalRatings: supplier.totalRatings,
-      isVerified: supplier.isVerified,
-    };
-  }
-}
+// @Controller('suppliers')
+// export class PublicSupplierController {
+//   // ❌ Plus d'endpoints publics pour les fournisseurs
+//   // ❌ Plus de POST /suppliers/register
+//   // ❌ Plus de GET /suppliers/:id/public
+// }

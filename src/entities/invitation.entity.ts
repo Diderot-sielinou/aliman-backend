@@ -50,6 +50,22 @@ export class Invitation {
   @Column({ type: 'timestamp', name: 'accepted_at', nullable: true })
   acceptedAt: Date;
 
+  // ✅ AJOUTÉ : Nom complet de l'invité
+  @Column({ type: 'varchar', length: 255, nullable: true })
+  fullName: string;
+
+  // ✅ AJOUTÉ : Nom du rôle (dénormalisé)
+  @Column({ type: 'varchar', length: 100, nullable: true })
+  roleName: string;
+
+  // ✅ AJOUTÉ : Date d'envoi
+  @Column({ type: 'timestamp', nullable: true })
+  sentAt: Date;
+
+  // ✅ AJOUTÉ : ID de l'utilisateur qui a accepté
+  @Column({ type: 'int', nullable: true })
+  acceptedById: number;
+
   @ManyToOne(() => Store, (store) => store.invitations, { onDelete: 'CASCADE' })
   @JoinColumn({ name: 'store_id' })
   store: Store;
@@ -57,14 +73,14 @@ export class Invitation {
   @Column({ name: 'store_id' })
   storeId: number;
 
-  @ManyToOne(() => Role, (role) => role.invitations, { onDelete: 'SET NULL' })
+  @ManyToOne(() => Role, { onDelete: 'SET NULL' })
   @JoinColumn({ name: 'role_id' })
   role: Role;
 
   @Column({ name: 'role_id' })
   roleId: number;
 
-  @ManyToOne(() => StoreUser, (storeUser) => storeUser.invitationsSent, { onDelete: 'SET NULL' })
+  @ManyToOne(() => StoreUser, { onDelete: 'SET NULL' })
   @JoinColumn({ name: 'invited_by_id' })
   invitedBy: StoreUser;
 

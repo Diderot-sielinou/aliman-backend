@@ -33,7 +33,7 @@ export class CreatePurchaseOrderItemDto {
   @IsNumber()
   @Min(0)
   @Type(() => Number)
-  unitPrice?: number; // If not provided, will use default from ProductSupplier
+  unitPrice?: number;
 
   @IsOptional()
   @IsString()
@@ -82,7 +82,7 @@ export class ReceiveOrderItemDto {
 
   @IsOptional()
   @IsString()
-  condition?: string; // good, acceptable, poor, damaged
+  condition?: string;
 
   @IsOptional()
   @IsString()
@@ -151,11 +151,11 @@ export class CreatePurchaseOrderDto {
 
   @IsOptional()
   @IsString()
-  urgencyLevel?: string; // low, normal, high, critical
+  urgencyLevel?: string;
 
   @IsOptional()
   @IsBoolean()
-  sendImmediately?: boolean; // If true, send to supplier immediately
+  sendImmediately?: boolean;
 }
 
 // ═══════════════════════════════════════════════════════════════
@@ -205,19 +205,52 @@ export class AddOrderItemsDto {
 }
 
 // ═══════════════════════════════════════════════════════════════
-// SUPPLIER ACTIONS DTOs
+// ✅ NOUVEAUX DTOs - WHATSAPP/EMAIL
 // ═══════════════════════════════════════════════════════════════
 
-export class ConfirmOrderDto {
-  @IsOptional()
-  @IsDateString()
-  estimatedDeliveryDate?: string;
+/**
+ * DTO pour enregistrer la réponse du fournisseur
+ * 
+ * Usage :
+ * POST /api/stores/:storeId/purchase-orders/:orderId/supplier-response
+ * 
+ * Après avoir reçu une réponse du fournisseur (par WhatsApp, Email, Phone),
+ * le gérant enregistre la réponse dans l'application.
+ * 
+ * Exemple :
+ * {
+ *   "responseMethod": "WHATSAPP",
+ *   "notes": "Disponible, livraison dans 3 jours",
+ *   "newStatus": "CONFIRMED"
+ * }
+ */
+export class RecordSupplierResponseDto {
+  @IsEnum(['WHATSAPP', 'EMAIL', 'PHONE', 'SMS'])
+  responseMethod: 'WHATSAPP' | 'EMAIL' | 'PHONE' | 'SMS';
+
+  @IsString()
+  @MaxLength(1000)
+  notes: string; // Ex: "Disponible, livraison dans 3 jours"
 
   @IsOptional()
   @IsString()
-  supplierNotes?: string;
+  newStatus?: string; // CONFIRMED, IN_TRANSIT, etc.
 }
 
+// ═══════════════════════════════════════════════════════════════
+// SUPPLIER ACTIONS DTOs (❌ À SUPPRIMER - Plus nécessaires)
+// ═══════════════════════════════════════════════════════════════
+
+// ❌ SUPPRIMER - Le fournisseur ne confirme plus via l'app
+// export class ConfirmOrderDto { ... }
+
+// ❌ SUPPRIMER - Le fournisseur ne met plus à jour transport via l'app
+// export class UpdateTransportInfoDto { ... }
+
+// ❌ SUPPRIMER - Le fournisseur ne marque plus "en transit" via l'app
+// export class MarkInTransitDto { ... }
+
+// ✅ GARDER UNIQUEMENT SI le gérant veut enregistrer ces infos manuellement
 export class UpdateTransportInfoDto {
   @IsOptional()
   @IsString()
@@ -241,30 +274,6 @@ export class UpdateTransportInfoDto {
 
   @IsOptional()
   @IsDateString()
-  estimatedDepartureTime?: string;
-
-  @IsOptional()
-  @IsDateString()
-  estimatedArrivalTime?: string;
-
-  @IsOptional()
-  @IsString()
-  trackingNotes?: string;
-}
-
-export class MarkInTransitDto {
-  @IsOptional()
-  @IsString()
-  @MaxLength(100)
-  courierName?: string;
-
-  @IsOptional()
-  @IsString()
-  @MaxLength(30)
-  courierPhone?: string;
-
-  @IsOptional()
-  @IsDateString()
   estimatedArrivalTime?: string;
 
   @IsOptional()
@@ -284,7 +293,7 @@ export class ReceiveOrderDto {
   items: ReceiveOrderItemDto[];
 
   @IsString()
-  receptionCondition: string; // good, acceptable, poor, damaged
+  receptionCondition: string;
 
   @IsOptional()
   @IsString()
